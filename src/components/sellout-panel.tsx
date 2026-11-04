@@ -27,6 +27,7 @@ import {
 import {
   buildSelloutFilterOptions,
   buildSelloutMonthlyChartRows,
+  buildSelloutRetailerOrder,
   buildSelloutMonthlyRows,
   buildSelloutMonthlyTotals,
   buildSelloutProductChartRows,
@@ -203,6 +204,11 @@ export function SelloutPanel({
   const monthlyChartRows = useMemo(
     () => buildSelloutMonthlyChartRows(trendScopedEntries),
     [trendScopedEntries],
+  );
+
+  const retailerOrder = useMemo(
+    () => buildSelloutRetailerOrder(displayEntries),
+    [displayEntries],
   );
 
   const productChartRows = useMemo(
@@ -519,6 +525,7 @@ export function SelloutPanel({
           <SelloutCharts
             monthlyRows={monthlyChartRows}
             productRows={productChartRows}
+            retailerOrder={retailerOrder}
             selectedMonthKey={selectedMonthKey}
             onMonthSelect={selectMonthFromChart}
           />

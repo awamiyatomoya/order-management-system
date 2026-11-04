@@ -256,8 +256,13 @@ function buildSelloutTotalsKey(monthKey: string, retailer: string, storeKey: str
   return `${monthKey}|${retailer}|${storeKey}|${jan}`;
 }
 
-export function buildSelloutMonthlyChartRows(entries: SelloutEntry[]): SelloutChartRow[] {
-  const rowsByMonth = new Map<string, SelloutChartRow>();
+export type SelloutMonthlyChartRow = SelloutChartRow & {
+  /** 小売企業ごとの売上金額 */
+  amountByRetailer: Record<string, number>;
+};
+
+export function buildSelloutMonthlyChartRows(entries: SelloutEntry[]): SelloutMonthlyChartRow[] {
+  const rowsByMonth = new Map<string, SelloutMonthlyChartRow>();
 
   entries.forEach((entry) => {
     const monthKey = getSelloutMonthKey(entry);
@@ -269,12 +274,18 @@ export function buildSelloutMonthlyChartRows(entries: SelloutEntry[]): SelloutCh
       label: monthKey,
       qty: 0,
       amount: 0,
+      amountByRetailer: {},
     };
+    const retailer = entry.retailer.trim() || "その他";
 
     rowsByMonth.set(monthKey, {
       ...current,
       qty: current.qty + entry.qty,
       amount: current.amount + entry.amount,
+      amountByRetailer: {
+        ...current.amountByRetailer,
+        [retailer]: (current.amountByRetailer[retailer] ?? 0) + entry.amount,
+      },
     });
   });
 
@@ -282,6 +293,28 @@ export function buildSelloutMonthlyChartRows(entries: SelloutEntry[]): SelloutCh
   return Array.from(rowsByMonth.values())
     .filter((row) => row.amount > 0 || row.qty > 0)
     .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+/** グラフの色を固定するための主要チェーンの並び（取込が増えても色が入れ替わらないように） */
+const KNOWN_RETAILER_ORDER = ["ロフト", "ハンズ", "インキューブ", "@cosme STORE", "ドン・キホーテ", "アインズ"];
+
+/**
+ * グラフの色割当用の小売企業の並び。主要チェーンは固定順、それ以外は名前順で後ろに続ける。
+ * 絞り込み前の全データから作るので、絞り込みで色が変わらない。
+ */
+export function buildSelloutRetailerOrder(entries: SelloutEntry[]) {
+  const retailers = new Set(entries.map((entry) => entry.retailer.trim() || "その他"));
+  // 主要チェーンはデータの有無に関係なく同じ位置＝同じ色にする
+  const known = KNOWN_RETAILER_ORDER;
+  const others = [...retailers]
+    .filter((retailer) => !KNOWN_RETAILER_ORDER.includes(retailer))
+    .sort((left, right) => {
+      if (left === "その他") return 1;
+      if (right === "その他") return -1;
+      return left.localeCompare(right, "ja");
+    });
+
+  return [...known, ...others];
 }
 
 export function buildSelloutProductChartRows(entries: SelloutEntry[]): SelloutChartRow[] {
