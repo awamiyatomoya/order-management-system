@@ -155,7 +155,7 @@ export async function importSelloutWorkbook(formData: FormData): Promise<ImportS
   }
 
   if (hasSupabaseServerEnv()) {
-    const uploadResult = await uploadSelloutFileToStorage(clientId, file);
+    const uploadResult = await uploadSelloutFileToStorage(clientId, file, fileBuffer);
     if (!uploadResult.ok) {
       return {
         ok: false,
@@ -693,21 +693,25 @@ export type CreateSelloutFileDownloadUrlResult =
 async function uploadSelloutFileToStorage(
   clientId: string,
   file: File,
+  fileBuffer: ArrayBuffer,
 ): Promise<UploadSelloutFileResult> {
   const supabase = createServerSupabaseClient();
   const fileName = sanitizeSelloutStorageFileName(file.name);
   const path = `${clientId}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}-${fileName}`;
   const contentType = resolveSelloutContentType(file);
 
-  const { error } = await supabase.storage.from("sellout-files").upload(path, file, {
+  // リクエスト由来の File をそのまま渡すと multipart で再送され、Vercel 上で失敗することがある。
+  // 読み込み済みのバイト列を生のボディとして送る。
+  const { error } = await supabase.storage.from("sellout-files").upload(path, fileBuffer, {
     contentType,
     upsert: false,
   });
 
   if (error) {
+    const status = "statusCode" in error ? ` (status ${String(error.statusCode)})` : "";
     return {
       ok: false,
-      message: `セルアウトExcelのStorage保存に失敗しました: ${error.message}`,
+      message: `セルアウトExcelのStorage保存に失敗しました: ${error.message}${status}`,
     };
   }
 
