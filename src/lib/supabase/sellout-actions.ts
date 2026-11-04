@@ -154,15 +154,17 @@ export async function importSelloutWorkbook(formData: FormData): Promise<ImportS
     }
   }
 
+  // 元ファイルの保存は「取込ファイル」画面からのダウンロード用の控え。
+  // 失敗しても売上データの取込は止めず、メッセージで知らせる。
+  let storageWarning = "";
   if (hasSupabaseServerEnv()) {
     const uploadResult = await uploadSelloutFileToStorage(clientId, file, fileBuffer);
-    if (!uploadResult.ok) {
-      return {
-        ok: false,
-        message: uploadResult.message,
-      };
+    if (uploadResult.ok) {
+      fileStoragePath = uploadResult.path;
+    } else {
+      console.error(uploadResult.message);
+      storageWarning = `（※元ファイルの保存には失敗したため、取込ファイル画面からのダウンロードはできません: ${uploadResult.message}）`;
     }
-    fileStoragePath = uploadResult.path;
   }
 
   const importBatch: SelloutImport = {
@@ -283,7 +285,7 @@ export async function importSelloutWorkbook(formData: FormData): Promise<ImportS
     savedToSupabase: true,
     importBatch,
     entries,
-    message: `${importBatch.retailer}（${periodLabel}）として ${summary.entryCount}件 / ${summary.storeCount}店舗を取り込みました。`,
+    message: `${importBatch.retailer}（${periodLabel}）として ${summary.entryCount}件 / ${summary.storeCount}店舗を取り込みました。${storageWarning}`,
   };
 }
 

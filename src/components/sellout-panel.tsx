@@ -348,21 +348,30 @@ export function SelloutPanel({
     formData.set("clientId", clientId);
     formData.set("file", file);
 
-    const result = await importSelloutWorkbook(formData);
-    setIsUploading(false);
-    setFileInputKey((value) => value + 1);
+    try {
+      const result = await importSelloutWorkbook(formData);
 
-    if (!result.ok) {
+      if (!result.ok) {
+        setNotice(result.message);
+        return;
+      }
+
       setNotice(result.message);
-      return;
+      const data = await readSelloutData(clientId);
+      setEntries(data.entries);
+      setFilters(
+        buildFiltersForEntries(data.entries, result.importBatch.retailer || "all"),
+      );
+    } catch (error) {
+      setNotice(
+        `${file.name} の取込中にエラーが発生しました: ${
+          error instanceof Error ? error.message : "不明なエラー"
+        }。時間をおいて再度お試しください。`,
+      );
+    } finally {
+      setIsUploading(false);
+      setFileInputKey((value) => value + 1);
     }
-
-    setNotice(result.message);
-    const data = await readSelloutData(clientId);
-    setEntries(data.entries);
-    setFilters(
-      buildFiltersForEntries(data.entries, result.importBatch.retailer || "all"),
-    );
   }
 
   return (
