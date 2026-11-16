@@ -228,6 +228,33 @@ function parseStoreProductMatrixWorkbook(
     throw new Error("集計期間を読み取れませんでした。");
   }
 
+  // 店舗軸は期間合計しかないので、複数月にまたがるときは月別に分けられる「期間軸」シートを使う
+  // （分けないと全額が最終月に計上される）。期間軸は商品別でないため1商品のときだけ。
+  // 期間軸がないファイル（7/15〜8/15 のような報告期間）は従来どおり期間合計で取り込む。
+  const monthlyEntries =
+    layout.period.start.slice(0, 7) !== layout.period.end.slice(0, 7) &&
+    layout.productBlocks.length === 1
+      ? parseStorePeriodMatrixEntries(workbook, layout.productBlocks[0])
+      : null;
+
+  if (monthlyEntries) {
+    const retailer =
+      profile.retailer ||
+      inferSelloutRetailer(
+        monthlyEntries.map((entry) => entry.storeName),
+        layout.metadataText,
+      );
+
+    return {
+      profileKey: profile.profileKey,
+      retailer,
+      layoutType: profile.layoutType,
+      periodStart: layout.period.start,
+      periodEnd: layout.period.end,
+      entries: monthlyEntries.map((entry) => ({ ...entry, retailer })),
+    };
+  }
+
   const sheet = workbook.Sheets[layout.sheetName];
   if (!sheet) {
     throw new Error("対象シートが見つかりませんでした。");
@@ -291,6 +318,86 @@ function parseStoreProductMatrixWorkbook(
     periodEnd: layout.period.end,
     entries: entries.map((entry) => ({ ...entry, retailer })),
   };
+}
+
+/**
+ * 「期間軸」シート（店舗×月：2026/09 売上数量・売上金額 …）を月別の明細にする。
+ * 期間軸は商品別に分かれていないため、1商品のファイルでだけ使う。
+ */
+function parseStorePeriodMatrixEntries(
+  workbook: XLSX.WorkBook,
+  product: { jan: string; productName: string },
+): Omit<ParsedSelloutEntry, "retailer">[] | null {
+  const sheetName = workbook.SheetNames.find((name) => /期間軸/.test(name));
+  const sheet = sheetName ? workbook.Sheets[sheetName] : undefined;
+  if (!sheet) {
+    return null;
+  }
+
+  const rows = sheetToRows(sheet);
+  for (let headerRowIndex = 0; headerRowIndex < Math.min(rows.length, 20); headerRowIndex += 1) {
+    const headerRow = rows[headerRowIndex] ?? [];
+    const headerKeys = headerRow.map((cell) => normalizeLayoutHeaderCell(cell));
+    const storeCodeCol = headerKeys.findIndex((key) => key === "店舗コード");
+    const storeNameCol = headerKeys.findIndex((key) => key === "店舗名");
+    if (storeCodeCol < 0 && storeNameCol < 0) {
+      continue;
+    }
+
+    const metricRow = rows[headerRowIndex + 1] ?? [];
+    const monthBlocks: Array<{ period: { start: string; end: string }; qtyCol: number; amountCol: number }> = [];
+    headerRow.forEach((cell, columnIndex) => {
+      const match = String(cell ?? "").normalize("NFKC").trim().match(/^(\d{4})[/年.-](\d{1,2})月?$/);
+      if (!match) {
+        return;
+      }
+
+      const period = parseYearMonthPeriod(`${match[1]}-${match[2].padStart(2, "0")}`);
+      const qtyLabel = normalizeLayoutHeaderCell(metricRow[columnIndex]);
+      const amountLabel = normalizeLayoutHeaderCell(metricRow[columnIndex + 1]);
+      if (period && qtyLabel.includes("数量") && amountLabel.includes("金額")) {
+        monthBlocks.push({ period, qtyCol: columnIndex, amountCol: columnIndex + 1 });
+      }
+    });
+
+    if (monthBlocks.length === 0) {
+      continue;
+    }
+
+    const entries: Omit<ParsedSelloutEntry, "retailer">[] = [];
+    for (let rowIndex = headerRowIndex + 2; rowIndex < rows.length; rowIndex += 1) {
+      const row = rows[rowIndex] ?? [];
+      const storeCode = readCell(row, storeCodeCol >= 0 ? storeCodeCol : undefined);
+      const storeName = readCell(row, storeNameCol >= 0 ? storeNameCol : undefined);
+      if ((!storeCode && !storeName) || isSkipStoreLabel(storeCode) || isSkipStoreLabel(storeName)) {
+        continue;
+      }
+
+      for (const block of monthBlocks) {
+        const qty = parseOptionalIntegerValue(row[block.qtyCol]) ?? 0;
+        const amount = parseOptionalIntegerValue(row[block.amountCol]) ?? 0;
+        if (qty === 0 && amount === 0) {
+          continue;
+        }
+
+        entries.push({
+          periodStart: block.period.start,
+          periodEnd: block.period.end,
+          storeCode,
+          storeName,
+          jan: product.jan,
+          productName: product.productName,
+          qty,
+          amount,
+          stock: null,
+        });
+      }
+    }
+
+    return entries.length > 0 ? entries : null;
+  }
+
+  return null;
 }
 
 type PivotRow = { label: string; qty: number; amount: number };
