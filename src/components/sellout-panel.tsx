@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { unstable_isUnrecognizedActionError } from "next/navigation";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -369,6 +370,15 @@ export function SelloutPanel({
         buildFiltersForEntries(data.entries, result.importBatch.retailer || "all"),
       );
     } catch (error) {
+      // 画面を開いたままデプロイされると、古い画面から新しいサーバーの処理を呼べなくなる。
+      // 待っても直らないので、再読み込みを案内する。
+      if (unstable_isUnrecognizedActionError(error)) {
+        setNotice(
+          `システムが更新されたため、${file.name} を取り込めませんでした。ページを再読み込み（Cmd+R / Ctrl+R）してから、もう一度アップロードしてください。`,
+        );
+        return;
+      }
+
       setNotice(
         `${file.name} の取込中にエラーが発生しました: ${
           error instanceof Error ? error.message : "不明なエラー"
