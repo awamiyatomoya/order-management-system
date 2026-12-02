@@ -61,7 +61,7 @@ export async function importSelloutWorkbook(formData: FormData): Promise<ImportS
   let parsed;
 
   try {
-    parsed = parseSelloutWorkbook(fileBuffer);
+    parsed = parseSelloutWorkbook(fileBuffer, undefined, { fileName: file.name });
   } catch (error) {
     return {
       ok: false,

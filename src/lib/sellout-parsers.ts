@@ -45,9 +45,16 @@ export function detectSelloutProfile(workbook: XLSX.WorkBook): SelloutImportProf
   return null;
 }
 
+export type ParseSelloutOptions = {
+  /** アップロードされたファイル名。シートにも明細にも対象月がないとき、ここから月を読む */
+  fileName?: string;
+  now?: Date;
+};
+
 export function parseSelloutWorkbook(
   buffer: ArrayBuffer,
   profile?: SelloutImportProfile,
+  options: ParseSelloutOptions = {},
 ): ParsedSelloutWorkbook {
   const workbook = XLSX.read(buffer, { type: "array", cellDates: true, raw: true });
   const resolvedProfile = profile ?? detectSelloutProfile(workbook);
@@ -59,11 +66,11 @@ export function parseSelloutWorkbook(
   }
 
   if (resolvedProfile.rowLabelPivot) {
-    return parseRowLabelPivotWorkbook(workbook, resolvedProfile);
+    return parseRowLabelPivotWorkbook(workbook, resolvedProfile, options);
   }
 
   if (resolvedProfile.rowListAutoDetect) {
-    return parseAutoRowListWorkbook(workbook, resolvedProfile);
+    return parseAutoRowListWorkbook(workbook, resolvedProfile, options);
   }
 
   if (resolvedProfile.layoutType === "row-list" && resolvedProfile.rowList) {
@@ -402,40 +409,61 @@ function parseStorePeriodMatrixEntries(
 
 type PivotRow = { label: string; qty: number; amount: number };
 
-/** シート名（「9月」「2026年9月」など）から対象月の期間を求める。年がなければ今日以前の直近の該当月とみなす。 */
-export function resolvePivotMonthPeriod(sheetName: string, now = new Date()) {
-  const match = sheetName.normalize("NFKC").match(/(?:(\d{4})年)?(\d{1,2})月/);
-  if (!match) {
+const MONTH_UNREADABLE_MESSAGE =
+  "対象月を読み取れませんでした。ファイル名かシート名を「2026年9月」のように月が分かる名前にしてください。";
+
+/**
+ * シート名やファイル名（「9月」「2026年9月」「26年9月」「2026-09」「202609」など）から対象月の期間を求める。
+ * 年がなければ今日以前の直近の該当月とみなす。
+ */
+export function resolvePivotMonthPeriod(label: string, now = new Date()) {
+  const text = label.normalize("NFKC");
+  const withYear =
+    text.match(/(?<!\d)(\d{4})年\s*(\d{1,2})月/) ??
+    text.match(/(?<!\d)(\d{2})年\s*(\d{1,2})月/) ??
+    text.match(/(?<!\d)(20\d{2})[-_.\/](\d{1,2})(?!\d)(?![-_.\/]\d)/) ??
+    text.match(/(?<!\d)(20\d{2})(0[1-9]|1[0-2])(?!\d)/);
+  const monthOnly = withYear ? null : text.match(/(?<!\d)(\d{1,2})月/);
+  const monthText = withYear?.[2] ?? monthOnly?.[1];
+  if (!monthText) {
     return null;
   }
 
-  const month = Number(match[2]);
+  const month = Number(monthText);
   if (month < 1 || month > 12) {
     return null;
   }
 
-  let year = match[1] ? Number(match[1]) : now.getFullYear();
-  if (!match[1] && month > now.getMonth() + 1) {
+  let year = now.getFullYear();
+  if (withYear) {
+    year = withYear[1].length === 2 ? 2000 + Number(withYear[1]) : Number(withYear[1]);
+  } else if (month > now.getMonth() + 1) {
     year -= 1;
   }
 
   return parseYearMonthPeriod(`${year}-${String(month).padStart(2, "0")}`);
 }
 
+/** 拡張子を除いたファイル名から対象月を求める */
+function resolveFileNameMonthPeriod(options: ParseSelloutOptions) {
+  const baseName = (options.fileName ?? "").replace(/\.[A-Za-z0-9]+$/, "");
+  return baseName ? resolvePivotMonthPeriod(baseName, options.now) : null;
+}
+
 function parseRowLabelPivotWorkbook(
   workbook: XLSX.WorkBook,
   profile: SelloutImportProfile,
+  options: ParseSelloutOptions,
 ): ParsedSelloutWorkbook {
   const layout = findRowLabelPivotSheet(workbook);
   if (!layout) {
     throw new Error("ピボット形式のセルアウト表を読み取れませんでした。");
   }
 
-  const period = resolvePivotMonthPeriod(layout.sheetName);
+  const period =
+    resolvePivotMonthPeriod(layout.sheetName, options.now) ?? resolveFileNameMonthPeriod(options);
   if (!period) {
-    throw new Error(
-      "対象月を読み取れませんでした。シート名を「9月」「2026年9月」のように月が分かる名前にしてください。",
-    );
+    throw new Error(MONTH_UNREADABLE_MESSAGE);
   }
 
   const sheet = workbook.Sheets[layout.sheetName];
@@ -582,6 +610,7 @@ export function normalizeSelloutProductNameKey(value: string) {
 function parseAutoRowListWorkbook(
   workbook: XLSX.WorkBook,
   profile: SelloutImportProfile,
+  options: ParseSelloutOptions,
 ): ParsedSelloutWorkbook {
   const layout = findGenericRowListLayout(workbook, profile.rowList?.sheetNamePattern);
   if (!layout) {
@@ -595,6 +624,12 @@ function parseAutoRowListWorkbook(
 
   const rows = sheetToRows(sheet);
   const entries: ParsedSelloutEntry[] = [];
+  // 日付列も期間の記載もない明細（月次の売上データ照会など）は、シート名・ファイル名の月を使う
+  const fallbackPeriod =
+    layout.period ??
+    resolvePivotMonthPeriod(layout.sheetName, options.now) ??
+    resolveFileNameMonthPeriod(options);
+  let skippedForMissingPeriod = false;
 
   for (let rowIndex = layout.headerRowIndex + 1; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex] ?? [];
@@ -613,10 +648,11 @@ function parseAutoRowListWorkbook(
     const dateCell = row[layout.columns.date ?? -1];
     const yearMonth = parseYearMonthPeriod(String(dateCell ?? ""));
     const rowDate = parseFlexibleDate(dateCell);
-    const periodStart = yearMonth?.start || rowDate || layout.period?.start || "";
-    const periodEnd = yearMonth?.end || rowDate || layout.period?.end || periodStart;
+    const periodStart = yearMonth?.start || rowDate || fallbackPeriod?.start || "";
+    const periodEnd = yearMonth?.end || rowDate || fallbackPeriod?.end || periodStart;
 
     if (!periodStart) {
+      skippedForMissingPeriod = true;
       continue;
     }
 
@@ -641,7 +677,11 @@ function parseAutoRowListWorkbook(
   }
 
   if (entries.length === 0) {
-    throw new Error("セルアウトデータが1件も見つかりませんでした。");
+    throw new Error(
+      skippedForMissingPeriod
+        ? MONTH_UNREADABLE_MESSAGE
+        : "セルアウトデータが1件も見つかりませんでした。",
+    );
   }
 
   const retailer =

@@ -156,8 +156,8 @@ export const selloutImportProfiles: SelloutImportProfile[] = [
 
       const headerRow = sheetToRows(sheet)[0] ?? [];
       const normalized = headerRow.map(normalizeHeaderCell);
+      // 月次で出力した照会には「日別日付」列がない。対象月はファイル名から読む
       return (
-        normalized.includes("日別日付") &&
         normalized.includes("店舗名") &&
         normalized.includes("janコード") &&
         normalized.includes("売上数量")

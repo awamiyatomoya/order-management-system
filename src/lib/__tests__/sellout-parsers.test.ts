@@ -213,6 +213,69 @@ test("インキューブの日別POS（売上データ照会）を取り込む",
   assert.equal(parsed.entries[1].periodStart, "2026-08-15");
 });
 
+test("日付列のないインキューブ月次ファイルはJAN付き明細を読み、対象月はファイル名から取る", () => {
+  const buffer = buildWorkbook({
+    // 集計シートが先頭にあっても、JANのある明細シートを読むこと。
+    商品別: [
+      ["行ラベル", "合計 / 売上数量", "合計 / 売上金額"],
+      ["エシエンスＣＡＺダーマＳ    ", 3, 7316],
+      ["総計", 3, 7316],
+    ],
+    店舗別: [
+      ["行ラベル", "合計 / 売上数量", "合計 / 売上金額"],
+      ["天神店", 3, 7316],
+      ["エシエンスＣＡＺダーマＳ    ", 3, 7316],
+      ["総計", 3, 7316],
+    ],
+    売上データ照会_20261201140105: [
+      ["店舗名", "JANコード", "商品名", "売上金額", "売上数量"],
+      ["天神店　　", 4573587783667, "エシエンスＣＡＺダーマＳ    ", 2480, 1],
+      ["天神店　　", 4573587783667, "エシエンスＣＡＺダーマＳ    ", 4836, 2],
+    ],
+  });
+
+  const parsed = parseSelloutWorkbook(buffer, undefined, {
+    fileName: "【インキューブ様】2026年11月.xlsx",
+  });
+
+  assert.equal(parsed.profileKey, "incube-daily-sellout");
+  assert.equal(parsed.retailer, "インキューブ");
+  assert.equal(parsed.periodStart, "2026-11-01");
+  assert.equal(parsed.periodEnd, "2026-11-30");
+  assert.equal(parsed.entries.length, 2);
+  assert.equal(parsed.entries[0].storeName, "天神店");
+  assert.equal(parsed.entries[0].jan, "4573587783667");
+  assert.equal(
+    parsed.entries.reduce((sum, entry) => sum + entry.qty, 0),
+    3,
+  );
+
+  // ファイル名にも月がなければ、直し方が分かるエラーにする
+  assert.throws(
+    () => parseSelloutWorkbook(buffer, undefined, { fileName: "インキューブ.xlsx" }),
+    /対象月を読み取れませんでした。ファイル名かシート名/,
+  );
+});
+
+test("シート名に月がないピボットはファイル名から対象月を取る", () => {
+  const parsed = parseSelloutWorkbook(
+    buildWorkbook({
+      店舗別: [
+        ["行ラベル", "合計 / 売上数量", "合計 / 売上金額"],
+        ["天神店", 3, 7440],
+        ["エシエンスＣＡＺダーマＳ", 3, 7440],
+        ["総計", 3, 7440],
+      ],
+    }),
+    undefined,
+    { fileName: "インキューブ様_2026年11月.xlsx" },
+  );
+
+  assert.equal(parsed.profileKey, "incube-pivot-sellout");
+  assert.equal(parsed.periodStart, "2026-11-01");
+  assert.equal(parsed.periodEnd, "2026-11-30");
+});
+
 test("店名に@cosmeを含まないアットコスメPOSも形式で判別する", () => {
   const parsed = parseSelloutWorkbook(
     buildWorkbook({
@@ -304,6 +367,15 @@ test("ピボットのシート名から対象月を解決する（年なしは�
     end: "2026-09-30",
   });
   assert.equal(resolvePivotMonthPeriod("実績", now), null);
+  // ファイル名でよく使う書き方
+  const november = { start: "2026-11-01", end: "2026-11-30" };
+  assert.deepEqual(resolvePivotMonthPeriod("【インキューブ様】2026年11月", now), november);
+  assert.deepEqual(resolvePivotMonthPeriod("FBP様26年11月", now), november);
+  assert.deepEqual(resolvePivotMonthPeriod("sellout_2026-11", now), november);
+  assert.deepEqual(resolvePivotMonthPeriod("sellout_202611", now), november);
+  // 出力日時（年月日・時刻）は対象月とみなさない
+  assert.equal(resolvePivotMonthPeriod("売上データ照会_20261201140105", now), null);
+  assert.equal(resolvePivotMonthPeriod("sellout_2026-12-01", now), null);
 
   assert.equal(
     normalizeSelloutProductNameKey("エシエンスＣＡＺダーマＳ    "),
