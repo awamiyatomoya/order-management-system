@@ -722,7 +722,13 @@ function FreeeConnectionCard() {
         {status?.lastError ? (
           <Notice tone="error">前回のトークン更新でエラーが出ています: {status.lastError}</Notice>
         ) : null}
-        {status?.configured && status.isAdmin ? (
+        {status?.configured && status.connected && !status.lastError ? (
+          <p className="text-sm text-muted-foreground">
+            接続は自動で更新されるので、ふだんは何もする必要はありません。接続が切れたときだけ、ここにつなぎ直すボタンが出ます。
+          </p>
+        ) : null}
+        {/* つなぎ直しのボタンは、まだ接続していないときと、接続の更新に失敗しているときだけ出す。 */}
+        {status?.configured && status.isAdmin && (!status.connected || Boolean(status.lastError)) ? (
           <div>
             <a
               href="/api/freee/authorize"
