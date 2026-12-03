@@ -10,6 +10,8 @@ export const AUTH_FEATURES = [
   { id: "sellOut", label: "セルアウト" },
   { id: "orderFiles", label: "発注書" },
   { id: "history", label: "処理履歴" },
+  { id: "returns", label: "返品" },
+  { id: "billing", label: "請求・発注" },
   { id: "users", label: "ユーザー" },
 ] as const;
 
@@ -51,6 +53,8 @@ const FEATURE_PATHS: { feature: AuthFeatureId; path: string }[] = [
   { feature: "sellOut", path: "/sell-out" },
   { feature: "orderFiles", path: "/order-files" },
   { feature: "history", path: "/history" },
+  { feature: "returns", path: "/returns" },
+  { feature: "billing", path: "/billing" },
   { feature: "users", path: "/users" },
 ];
 
@@ -63,6 +67,8 @@ export function createFullAuthPermissions(): AuthPermissions {
 export function createMemberAuthPermissions(): AuthPermissions {
   return {
     ...(Object.fromEntries(AUTH_FEATURES.map((feature) => [feature.id, "view"])) as AuthPermissions),
+    // 請求・発注は取引先ごとの金額とfreeeの帳票を扱うので、明示的に許可した人だけに見せる。
+    billing: "none",
     users: "none",
   };
 }

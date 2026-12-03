@@ -1,0 +1,7 @@
+{
+  "crons": [
+    { "path": "/api/cron/monthly-billing?task=daily", "schedule": "0 9 * * *" },
+    { "path": "/api/cron/monthly-billing?run=2", "schedule": "20 9 * * *" },
+    { "path": "/api/cron/monthly-billing?run=3", "schedule": "40 9 * * *" }
+  ]
+}

@@ -59,7 +59,9 @@ export type OrderWorkbenchDataScope =
   | "sellOut"
   | "sellOutFiles"
   | "history"
-  | "storeIntroductions";
+  | "storeIntroductions"
+  | "billing"
+  | "returns";
 
 export type OrderWorkbenchInitialData = {
   clients: Client[];

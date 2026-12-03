@@ -67,7 +67,8 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  const inviteParams = extractAuthInviteParams(search);
+  // freeeの認可から戻るURLにも code が付く。招待のコードと取り違えてパスワード設定の画面へ送らないよう、ここは除く。
+  const inviteParams = pathname === "/api/freee/callback" ? null : extractAuthInviteParams(search);
   if (inviteParams && pathname !== "/set-password" && pathname !== "/auth/callback") {
     const setPasswordUrl = request.nextUrl.clone();
     setPasswordUrl.pathname = "/set-password";

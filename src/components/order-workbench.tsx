@@ -69,6 +69,9 @@ import {
 import { supplierMappings } from "@/lib/supplier-mappings";
 import { StoreIntroductionPanel } from "@/components/store-introduction-panel";
 import { PosSellingStoresSection } from "@/components/pos-selling-stores-section";
+import { BillingPanel } from "@/components/billing-panel";
+import { PayoutReturnsNote } from "@/components/payout-returns-note";
+import { ReturnsPanel } from "@/components/returns-panel";
 import { SelloutFilesPanel } from "@/components/sellout-files-panel";
 import { SelloutPanel } from "@/components/sellout-panel";
 import { SidebarAuth } from "@/components/sidebar-auth";
@@ -127,6 +130,7 @@ import type {
   Supplier,
 } from "@/lib/types";
 import { resolveProductPayoutRate, calculatePayoutRateFromPrices, isValidPayoutRate } from "@/lib/payout-rate";
+import { buildPayoutLineRows, normalizeMonthValue, summarizePayoutLines } from "@/lib/payout-summary";
 import { filterImportBatchesForOrderFiles } from "@/lib/import-batch-display";
 import { createId } from "@/lib/uuid";
 import {
@@ -219,18 +223,11 @@ type WorkbenchView =
   | "sellOut"
   | "sellOutFiles"
   | "history"
-  | "storeIntroductions";
-type OrderPeriodFilter = "all" | "thisMonth" | "lastMonth" | "custom";
+  | "storeIntroductions"
+  | "billing"
+  | "returns";
 
-type PayoutLineRow = {
-  order: Order;
-  line: Order["lines"][number];
-  product?: Product;
-  retailPrice: number | null;
-  payoutRate: number | null;
-  fbpFeeRate: number;
-  payoutAmount: number | null;
-};
+type OrderPeriodFilter = "all" | "thisMonth" | "lastMonth" | "custom";
 
 type SellInRow = {
   date: string;
@@ -1030,42 +1027,12 @@ export function OrderWorkbench({
     () => buildPayoutLineRows(selectedOrders, products, payoutMonth),
     [payoutMonth, products, selectedOrders],
   );
-  const payoutWholesaleTotal = useMemo(
-    () =>
-      payoutLines.reduce((total, row) => {
-        const wholesalePrice = row.line.unitPriceSnapshot ?? row.product?.wholesalePrice ?? null;
-
-        if (wholesalePrice === null) {
-          return total;
-        }
-
-        return total + Math.floor(wholesalePrice * row.line.qty);
-      }, 0),
-    [payoutLines],
-  );
-  const payoutFbpFeeTotal = useMemo(
-    () => {
-      const total = payoutLines.reduce((sum, row) => {
-        if (row.retailPrice === null) {
-          return sum;
-        }
-
-        return sum + row.retailPrice * row.line.qty * row.fbpFeeRate;
-      }, 0);
-
-      return Math.round(total);
-    },
-    [payoutLines],
-  );
-  const payoutTotal = payoutWholesaleTotal - payoutFbpFeeTotal;
-  const payoutQtyTotal = useMemo(
-    () => payoutLines.reduce((total, row) => total + row.line.qty, 0),
-    [payoutLines],
-  );
-  const payoutIssueCount = useMemo(
-    () => payoutLines.filter((row) => row.payoutAmount === null).length,
-    [payoutLines],
-  );
+  const payoutSummary = useMemo(() => summarizePayoutLines(payoutLines), [payoutLines]);
+  const payoutWholesaleTotal = payoutSummary.wholesaleTotal;
+  const payoutFbpFeeTotal = payoutSummary.fbpFeeTotal;
+  const payoutTotal = payoutSummary.payoutTotal;
+  const payoutQtyTotal = payoutSummary.qtyTotal;
+  const payoutIssueCount = payoutSummary.issueCount;
   const sellInRows = useMemo(
     () =>
       buildSellInRows({
@@ -4020,6 +3987,8 @@ export function OrderWorkbench({
               />
             </div>
 
+            {isDemoMode ? null : <PayoutReturnsNote clientId={selectedClientId} month={payoutMonth} />}
+
             <Panel
               title="注文詳細"
               titleSize="lg"
@@ -4544,6 +4513,10 @@ export function OrderWorkbench({
             initialEntries={initialData.selloutEntries}
           />
         ) : null}
+
+        {view === "billing" ? <BillingPanel /> : null}
+
+        {view === "returns" ? <ReturnsPanel /> : null}
 
         {view === "sellOutFiles" ? (
           <SelloutFilesPanel
@@ -5285,6 +5258,14 @@ function getWorkbenchPageTitle(view: WorkbenchView) {
     return "導入店舗";
   }
 
+  if (view === "billing") {
+    return "請求・発注";
+  }
+
+  if (view === "returns") {
+    return "返品";
+  }
+
   return "受注管理システム";
 }
 
@@ -5331,6 +5312,14 @@ function getWorkbenchPageDescription(view: WorkbenchView) {
 
   if (view === "storeIntroductions") {
     return "棚割り・導入表Excelから導入店舗数と店舗一覧を取り込み、商品ごとに確認できます。";
+  }
+
+  if (view === "billing") {
+    return "問屋への請求書、メーカーへの発注書、最低手数料の差額請求の内容を月ごとに確認します。";
+  }
+
+  if (view === "returns") {
+    return "問屋から届いた返品伝票を登録します。登録した返品は、請求書と発注書から差し引かれます。";
   }
 
   return "発注ファイルの取り込み、CSVファイルの出力、発送、未発送の管理ができます。";
@@ -5434,6 +5423,16 @@ function canViewWorkbenchLink(
   permissions: AuthPermissions | null,
   isPublic: boolean,
 ) {
+  // 請求・発注は金額とfreeeの帳票を扱うので、デモ・共有画面には出さず、権限を確認できるまで隠す。
+  if (view === "billing") {
+    return !isPublic && permissions !== null && canUseFeature(permissions, "billing", "view");
+  }
+
+  // 返品は実際の伝票と金額を扱うので、デモ・共有画面には出さない。
+  if (view === "returns" && isPublic) {
+    return false;
+  }
+
   if (isPublic || !permissions) {
     return true;
   }
@@ -5474,6 +5473,18 @@ function MasterSidebar({
       href: withBasePath(basePath, "/payouts"),
       label: "振り込み管理",
       view: "payouts" as const,
+    },
+    {
+      type: "link" as const,
+      href: withBasePath(basePath, "/billing"),
+      label: "請求・発注",
+      view: "billing" as const,
+    },
+    {
+      type: "link" as const,
+      href: withBasePath(basePath, "/returns"),
+      label: "返品",
+      view: "returns" as const,
     },
     {
       type: "group" as const,
@@ -7290,41 +7301,6 @@ function getSortableDateValue(value: string) {
   return value || "9999-12-31";
 }
 
-function buildPayoutLineRows(
-  orders: Order[],
-  products: Product[],
-  month: string,
-): PayoutLineRow[] {
-  return orders
-    .filter((order) => order.status === "shipped" && isOrderArrivalInMonth(order, month))
-    .flatMap((order) =>
-      order.lines.map((line) => {
-        const product = products.find(
-          (candidate) => candidate.clientId === order.clientId && candidate.jan === line.jan,
-        );
-
-        return {
-          order,
-          line,
-          product,
-          retailPrice: line.retailPriceSnapshot,
-          payoutRate: line.payoutRateSnapshot,
-          fbpFeeRate: line.fbpFeeRateSnapshot ?? 0.08,
-          payoutAmount: line.payoutAmount,
-        };
-      }),
-    )
-    .sort((a, b) => {
-      const dateCompare = a.order.arrivalDueDate.localeCompare(b.order.arrivalDueDate);
-
-      if (dateCompare !== 0) {
-        return dateCompare;
-      }
-
-      return a.order.orderNo.localeCompare(b.order.orderNo, "ja");
-    });
-}
-
 function buildSellInRows({
   orders,
   products,
@@ -7787,22 +7763,8 @@ function buildSellInExportFileName(extension: "csv" | "xlsx", startDate: string,
   return `sell-in-${period}.${extension}`;
 }
 
-function isOrderArrivalInMonth(order: Order, month: string) {
-  if (!month || !order.arrivalDueDate) {
-    return false;
-  }
-
-  return normalizeMonthValue(order.arrivalDueDate) === month;
-}
-
 function getCurrentMonthValue() {
   return normalizeMonthValue(new Date().toISOString());
-}
-
-function normalizeMonthValue(value: string) {
-  const normalized = value.replaceAll("/", "-");
-
-  return normalized.slice(0, 7);
 }
 
 function OrderCard({

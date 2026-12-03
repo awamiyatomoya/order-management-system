@@ -15,7 +15,11 @@
 
 # next.js
 /.next/
+/.next-test/
 /out/
+
+# このMacの中で動かすテスト用Supabaseの作業フォルダ
+/.test-db/
 
 # production
 /build

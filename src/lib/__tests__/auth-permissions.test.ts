@@ -70,9 +70,20 @@ test("見られる最初の画面に戻す", () => {
     sellOut: "view" as const,
     orderFiles: "none" as const,
     history: "none" as const,
+    returns: "none" as const,
+    billing: "none" as const,
     users: "none" as const,
   };
   assert.equal(firstAllowedPath(permissions), "/sell-out");
+});
+
+test("請求・発注は、権限の記録がない一般ユーザーには見せない", () => {
+  const permissions = resolveAuthPermissions(undefined);
+  assert.equal(canUseFeature(permissions, "billing", "view"), false);
+  assert.equal(canUseFeature(permissions, "returns", "view"), true);
+  assert.equal(canUseFeature(resolveAuthPermissions({ billing: "edit" }), "billing", "edit"), true);
+  assert.equal(workbenchScopeToFeature("billing"), "billing");
+  assert.equal(workbenchScopeToFeature("returns"), "returns");
 });
 
 test("セルアウトの取込ファイルはセルアウトの権限を使う", () => {
