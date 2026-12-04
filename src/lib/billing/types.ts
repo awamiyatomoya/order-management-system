@@ -20,6 +20,12 @@ export type BillingPartnerSetting = {
   autoCreateEnabled: boolean;
 };
 
+/** freeeの取引先（設定画面で、名前で選ぶための一覧）。 */
+export type FreeePartnerOption = {
+  id: number;
+  name: string;
+};
+
 export type BillingSupplierSetting = {
   id: string;
   clientId: string;

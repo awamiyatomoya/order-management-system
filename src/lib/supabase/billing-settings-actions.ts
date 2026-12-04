@@ -8,7 +8,10 @@ import {
   type BillingActionResult,
   type BillingPartnerSetting,
   type BillingSettingsData,
+  type FreeePartnerOption,
 } from "@/lib/billing/types";
+import { listFreeePartners } from "@/lib/freee/client";
+import { missingFreeeVariables } from "@/lib/freee/config";
 import { requirePermission } from "@/lib/supabase/auth-actions";
 import { createServerSupabaseClient, hasSupabaseServerEnv } from "./server";
 
@@ -49,6 +52,12 @@ const clientBillingSchema = z
       !value.minimumFeeEndMonth ||
       value.minimumFeeStartMonth <= value.minimumFeeEndMonth,
   );
+
+const clientFreeePartnerSchema = z.object({
+  clientId: z.string().min(1),
+  freeePartnerId: z.number().int().positive().nullable(),
+  freeePartnerName: z.string().trim().max(200),
+});
 
 const holidaySchema = z.object({
   date: z.string().regex(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/),
@@ -127,6 +136,88 @@ export async function readBillingSettings(): Promise<BillingActionResult<Billing
   }
 }
 
+/**
+ * freeeの取引先の一覧。設定画面で、宛先を番号ではなく名前で選ぶために使う。
+ * freeeにつながっていないときは、理由を返す（画面は登録済みの宛先だけで動く）。
+ */
+export async function readFreeePartners(): Promise<BillingActionResult<FreeePartnerOption[]>> {
+  const access = await requirePermission("billing", "view");
+  if (!access.ok) {
+    return access;
+  }
+
+  if (missingFreeeVariables().length > 0) {
+    return { ok: false, message: "freee連携の設定がまだ済んでいないため、取引先の一覧を読めません。" };
+  }
+
+  try {
+    return { ok: true, data: await listFreeePartners(createServerSupabaseClient()) };
+  } catch (error) {
+    return { ok: false, message: describeBillingError("freeeの取引先を読めませんでした", error) };
+  }
+}
+
+/**
+ * メーカーの発注書・最低保証金の宛先を、freeeの取引先で直接決める。
+ * メーカー用の宛先がまだ無ければ作り、あればそれを使う。null なら宛先を外す。
+ */
+export async function setClientFreeePartner(
+  params: z.input<typeof clientFreeePartnerSchema>,
+): Promise<BillingActionResult> {
+  const access = await requirePermission("billing", "edit");
+  if (!access.ok) {
+    return access;
+  }
+
+  const parsed = clientFreeePartnerSchema.safeParse(params);
+  if (!parsed.success) {
+    return { ok: false, message: "メーカーの宛先を確認してください。" };
+  }
+
+  const { clientId, freeePartnerId, freeePartnerName } = parsed.data;
+  const supabase = createServerSupabaseClient();
+  let billingPartnerId: string | null = null;
+
+  if (freeePartnerId !== null) {
+    const existing = await supabase
+      .from("billing_partners")
+      .select("id")
+      .eq("kind", "maker")
+      .eq("freee_partner_id", freeePartnerId)
+      .maybeSingle();
+
+    if (existing.error) {
+      return { ok: false, message: describeBillingError("宛先を読めませんでした", existing.error) };
+    }
+
+    if (existing.data) {
+      billingPartnerId = String(existing.data.id);
+    } else {
+      const created = await supabase
+        .from("billing_partners")
+        .insert({ kind: "maker", name: freeePartnerName || `freee取引先 ${freeePartnerId}`, freee_partner_id: freeePartnerId })
+        .select("id")
+        .single();
+
+      if (created.error) {
+        return { ok: false, message: describeBillingError("宛先を保存できませんでした", created.error) };
+      }
+
+      billingPartnerId = String(created.data.id);
+    }
+  }
+
+  const { error } = await supabase.from("clients").update({ billing_partner_id: billingPartnerId }).eq("id", clientId);
+
+  if (error) {
+    return { ok: false, message: describeBillingError("メーカーの設定を保存できませんでした", error) };
+  }
+
+  revalidatePath("/billing");
+
+  return { ok: true, message: "メーカーの宛先を保存しました。" };
+}
+
 export async function saveBillingPartner(
   params: z.input<typeof partnerSchema>,
 ): Promise<BillingActionResult<BillingPartnerSetting>> {
@@ -137,13 +228,13 @@ export async function saveBillingPartner(
 
   const parsed = partnerSchema.safeParse(params);
   if (!parsed.success) {
-    return { ok: false, message: "宛先の名前、freee取引先ID、入金期日を確認してください。" };
+    return { ok: false, message: "宛先の取引先と入金期日を確認してください。" };
   }
 
   const input = parsed.data;
 
   if ((input.paymentMonthOffset === null) !== (input.paymentDay === null)) {
-    return { ok: false, message: "入金期日は「何か月後」と「何日」の両方を入力してください。" };
+    return { ok: false, message: "入金期日を選んでください。" };
   }
 
   const supabase = createServerSupabaseClient();
@@ -163,7 +254,7 @@ export async function saveBillingPartner(
 
   if (error) {
     if (error.code === "23505") {
-      return { ok: false, message: "同じfreee取引先IDの宛先がすでに登録されています。" };
+      return { ok: false, message: "同じ取引先の宛先が、すでに登録されています。" };
     }
 
     return { ok: false, message: describeBillingError("宛先を保存できませんでした", error) };

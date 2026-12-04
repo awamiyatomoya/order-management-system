@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,16 +15,15 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { jstCurrentMonth, lastBusinessDayOfMonth } from "@/lib/business-days";
 import type { SyncOutcome, SyncSummary } from "@/lib/billing/sync";
 import type {
   BillingDocumentState,
-  BillingPartnerKind,
   BillingPartnerSetting,
   BillingPreviewData,
   BillingSettingsData,
   BillingSupplierSetting,
   FreeeConnectionStatus,
+  FreeePartnerOption,
 } from "@/lib/billing/types";
 import { formatUnitPriceMilli } from "@/lib/freee-rounding";
 import type {
@@ -34,7 +33,7 @@ import type {
   BillingIssue,
   BillingSupplierMode,
 } from "@/lib/monthly-billing";
-import { formatPaymentTerms } from "@/lib/payment-terms";
+import { jstCurrentMonth } from "@/lib/business-days";
 import {
   previewMonthlyBilling,
   readFreeeConnectionStatus,
@@ -42,10 +41,10 @@ import {
 } from "@/lib/supabase/billing-actions";
 import {
   deleteBillingPartner,
-  deleteCompanyHoliday,
   readBillingSettings,
+  readFreeePartners,
   saveBillingPartner,
-  saveCompanyHoliday,
+  setClientFreeePartner,
   updateClientBilling,
   updateSupplierBilling,
 } from "@/lib/supabase/billing-settings-actions";
@@ -56,11 +55,6 @@ const DOCUMENT_KIND_LABELS: Record<BillingDocumentKind, string> = {
   wholesaler_invoice: "問屋への請求書",
   maker_purchase_order: "メーカーへの発注書",
   minimum_fee_invoice: "最低手数料の差額請求",
-};
-
-const PARTNER_KIND_LABELS: Record<BillingPartnerKind, string> = {
-  wholesaler: "問屋",
-  maker: "メーカー",
 };
 
 const selectClassName =
@@ -266,11 +260,6 @@ function BillingDocumentsTab({ month, setMonth }: { month: string; setMonth: (mo
           ) : null}
           {syncError ? <Notice tone="error">{syncError}</Notice> : null}
           {syncResult ? <SyncResultNotice summary={syncResult} /> : null}
-          {preview?.lastBusinessDay ? (
-            <p className="text-sm text-muted-foreground">
-              この月の最終営業日（自動作成の予定日）は {preview.lastBusinessDay} です。
-            </p>
-          ) : null}
           {isLoading ? <p className="text-sm text-muted-foreground">計算しています…</p> : null}
           {error ? <Notice tone="error">{error}</Notice> : null}
           {preview && !isLoading ? (
@@ -602,8 +591,35 @@ function BillingSettingsTab() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [freeePartners, setFreeePartners] = useState<FreeePartnerOption[]>([]);
+  const [freeePartnersMessage, setFreeePartnersMessage] = useState("");
 
   const [reloadCount, setReloadCount] = useState(0);
+
+  // 宛先を名前で選べるよう、freeeの取引先の一覧を読む。読めないときは、登録済みの宛先だけで動かす。
+  useEffect(() => {
+    let cancelled = false;
+
+    async function load() {
+      const result = await readFreeePartners();
+
+      if (cancelled) {
+        return;
+      }
+
+      if (result.ok) {
+        setFreeePartners(result.data);
+      } else {
+        setFreeePartnersMessage(result.message);
+      }
+    }
+
+    void load();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -654,16 +670,33 @@ function BillingSettingsTab() {
     return <Notice tone="error">{error || "設定を読めませんでした。"}</Notice>;
   }
 
+  const partnerOptions = mergePartnerOptions(freeePartners, settings.partners);
+
   return (
     <div className="grid gap-4">
       {notice ? <Notice tone="info">{notice}</Notice> : null}
       <FreeeConnectionCard />
-      <PartnerSettings settings={settings} run={run} />
+      {freeePartnersMessage ? (
+        <Notice tone="warn">{freeePartnersMessage} いまは、登録済みの取引先だけを選べます。</Notice>
+      ) : null}
+      <WholesalerSettings settings={settings} run={run} partnerOptions={partnerOptions} />
       <SupplierSettings settings={settings} run={run} />
-      <ClientSettings settings={settings} run={run} />
-      <HolidaySettings settings={settings} run={run} />
+      <MakerSettings settings={settings} run={run} partnerOptions={partnerOptions} />
     </div>
   );
+}
+
+/** freeeから読んだ取引先に、登録済みの宛先（freeeから読めなかったときの分）を足して、名前順に並べる。 */
+function mergePartnerOptions(freeePartners: FreeePartnerOption[], registered: BillingPartnerSetting[]) {
+  const options = new Map(freeePartners.map((partner) => [partner.id, partner]));
+
+  for (const partner of registered) {
+    if (partner.freeePartnerId !== null && !options.has(partner.freeePartnerId)) {
+      options.set(partner.freeePartnerId, { id: partner.freeePartnerId, name: partner.name });
+    }
+  }
+
+  return [...options.values()].sort((a, b) => a.name.localeCompare(b.name, "ja"));
 }
 
 type RunAction = (action: () => Promise<{ ok: boolean; message?: string }>) => Promise<boolean>;
@@ -695,6 +728,11 @@ function FreeeConnectionCard() {
       cancelled = true;
     };
   }, []);
+
+  // 正常につながっていて、作成もできる状態なら、見る必要が無いので何も出さない。
+  if (status?.configured && status.connected && !status.lastError && status.writeEnabled && !error) {
+    return null;
+  }
 
   return (
     <Card>
@@ -746,496 +784,326 @@ function FreeeConnectionCard() {
   );
 }
 
-type PartnerDraft = {
-  id?: string;
-  kind: BillingPartnerKind;
-  name: string;
-  freeePartnerId: string;
-  paymentMonthOffset: string;
-  paymentDay: string;
-  returnSlipFormat: "" | "oyama";
-  autoCreateEnabled: boolean;
-};
+const rowLabelClassName = "text-xs font-medium text-muted-foreground";
 
-function toPartnerDraft(partner?: BillingPartnerSetting): PartnerDraft {
-  return {
-    id: partner?.id,
-    kind: partner?.kind ?? "wholesaler",
-    name: partner?.name ?? "",
-    freeePartnerId: partner?.freeePartnerId?.toString() ?? "",
-    paymentMonthOffset: partner?.paymentMonthOffset?.toString() ?? "",
-    paymentDay: partner?.paymentDay?.toString() ?? "",
-    returnSlipFormat: partner?.returnSlipFormat ?? "",
-    autoCreateEnabled: partner?.autoCreateEnabled ?? false,
-  };
-}
+/** 問屋への請求書の宛先。freeeの取引先を名前で選び、入金期日を選ぶだけ。変えた時点で保存する。 */
+function WholesalerSettings({
+  settings,
+  run,
+  partnerOptions,
+}: {
+  settings: BillingSettingsData;
+  run: RunAction;
+  partnerOptions: FreeePartnerOption[];
+}) {
+  const wholesalers = settings.partners.filter((partner) => partner.kind === "wholesaler");
+  const usedIds = new Set(wholesalers.map((partner) => partner.freeePartnerId));
+  const addable = partnerOptions.filter((option) => !usedIds.has(option.id));
+  const columns = "grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_auto_auto] items-center gap-2";
 
-function toNullableInteger(value: string) {
-  const trimmed = value.trim();
+  function save(
+    partner: BillingPartnerSetting,
+    next: { freeePartnerId?: number | null; paymentMonthOffset?: number; autoCreateEnabled?: boolean },
+  ) {
+    const freeePartnerId = next.freeePartnerId === undefined ? partner.freeePartnerId : next.freeePartnerId;
+    const option = partnerOptions.find((candidate) => candidate.id === freeePartnerId);
 
-  if (!trimmed) {
-    return null;
-  }
-
-  const parsed = Number(trimmed);
-
-  return Number.isInteger(parsed) ? parsed : Number.NaN;
-}
-
-function PartnerSettings({ settings, run }: { settings: BillingSettingsData; run: RunAction }) {
-  const [editing, setEditing] = useState<PartnerDraft | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-
-  async function save() {
-    if (!editing) {
-      return;
-    }
-
-    setIsSaving(true);
-
-    const saved = await run(() =>
+    return run(() =>
       saveBillingPartner({
-        id: editing.id,
-        kind: editing.kind,
-        name: editing.name,
-        freeePartnerId: toNullableInteger(editing.freeePartnerId),
-        paymentMonthOffset: editing.kind === "wholesaler" ? toNullableInteger(editing.paymentMonthOffset) : null,
-        paymentDay: editing.kind === "wholesaler" ? toNullableInteger(editing.paymentDay) : null,
-        returnSlipFormat: editing.kind === "wholesaler" && editing.returnSlipFormat ? editing.returnSlipFormat : null,
-        autoCreateEnabled: editing.autoCreateEnabled,
+        id: partner.id,
+        kind: "wholesaler",
+        name: option?.name ?? partner.name,
+        freeePartnerId,
+        paymentMonthOffset: next.paymentMonthOffset ?? partner.paymentMonthOffset ?? 1,
+        paymentDay: 31,
+        // 返品伝票の読み取り方は画面に出さない。今の設定をそのまま保つ。
+        returnSlipFormat: partner.returnSlipFormat,
+        autoCreateEnabled: next.autoCreateEnabled ?? partner.autoCreateEnabled,
       }),
     );
-
-    setIsSaving(false);
-
-    if (saved) {
-      setEditing(null);
-    }
   }
 
-  async function remove(partner: BillingPartnerSetting) {
-    if (!window.confirm(`宛先「${partner.name}」を削除しますか？`)) {
+  function add(freeePartnerId: number) {
+    const option = partnerOptions.find((candidate) => candidate.id === freeePartnerId);
+
+    if (!option) {
       return;
     }
 
-    await run(() => deleteBillingPartner(partner.id));
+    void run(() =>
+      saveBillingPartner({
+        kind: "wholesaler",
+        name: option.name,
+        freeePartnerId: option.id,
+        paymentMonthOffset: 1,
+        paymentDay: 31,
+        returnSlipFormat: null,
+        autoCreateEnabled: false,
+      }),
+    );
+  }
+
+  function remove(partner: BillingPartnerSetting) {
+    if (window.confirm(`宛先「${partner.name}」を削除しますか？`)) {
+      void run(() => deleteBillingPartner(partner.id));
+    }
   }
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-xl">freeeの宛先</CardTitle>
-        <CardDescription>
-          請求書・発注書の宛先になるfreeeの取引先を登録します。問屋には入金期日（月末締めの何か月後の何日か）を設定します。
-          日に31を入れると月末になります。自動作成は、過去の帳票と金額が合うことを確かめた宛先から有効にしてください。
-        </CardDescription>
+        <CardTitle className="text-xl">請求書の宛先（問屋）</CardTitle>
+        <CardDescription>freeeの取引先を名前で選びます。選んだ時点で保存されます。</CardDescription>
       </CardHeader>
-      <CardContent className="grid gap-3">
-        <div className="overflow-x-auto">
-          <Table className="min-w-[820px]">
-            <TableHeader>
-              <TableRow>
-                <TableHead>種別</TableHead>
-                <TableHead>名前</TableHead>
-                <TableHead>freee取引先ID</TableHead>
-                <TableHead>入金期日</TableHead>
-                <TableHead>返品伝票の読取</TableHead>
-                <TableHead>自動作成</TableHead>
-                <TableHead />
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {settings.partners.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={7} className="text-muted-foreground">
-                    宛先がまだ登録されていません。
-                  </TableCell>
-                </TableRow>
-              ) : (
-                settings.partners.map((partner) => (
-                  <TableRow key={partner.id}>
-                    <TableCell>{PARTNER_KIND_LABELS[partner.kind]}</TableCell>
-                    <TableCell>{partner.name}</TableCell>
-                    <TableCell className="font-mono text-xs">{partner.freeePartnerId ?? "未設定"}</TableCell>
-                    <TableCell>
-                      {partner.kind === "maker"
-                        ? "-"
-                        : partner.paymentMonthOffset !== null && partner.paymentDay !== null
-                          ? formatPaymentTerms({
-                              monthOffset: partner.paymentMonthOffset,
-                              day: partner.paymentDay,
-                            })
-                          : "未設定"}
-                    </TableCell>
-                    <TableCell>{partner.returnSlipFormat === "oyama" ? "大山形式" : "-"}</TableCell>
-                    <TableCell>{partner.autoCreateEnabled ? "する" : "しない"}</TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-2">
-                        <Button variant="outline" size="sm" onClick={() => setEditing(toPartnerDraft(partner))}>
-                          編集
-                        </Button>
-                        <Button variant="destructive" size="sm" onClick={() => void remove(partner)}>
-                          削除
-                        </Button>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </div>
-
-        {editing ? (
-          <div className="grid gap-3 rounded-lg border p-3 md:grid-cols-4">
-            <Field>
-              <FieldLabel>種別</FieldLabel>
-              <select
-                className={selectClassName}
-                value={editing.kind}
-                onChange={(event) => setEditing({ ...editing, kind: event.target.value as BillingPartnerKind })}
-              >
-                <option value="wholesaler">問屋</option>
-                <option value="maker">メーカー</option>
-              </select>
-            </Field>
-            <Field className="md:col-span-2">
-              <FieldLabel>名前</FieldLabel>
-              <Input value={editing.name} onChange={(event) => setEditing({ ...editing, name: event.target.value })} />
-            </Field>
-            <Field>
-              <FieldLabel>freee取引先ID</FieldLabel>
-              <Input
-                inputMode="numeric"
-                value={editing.freeePartnerId}
-                onChange={(event) => setEditing({ ...editing, freeePartnerId: event.target.value })}
-              />
-            </Field>
-            {editing.kind === "wholesaler" ? (
-              <>
-                <Field>
-                  <FieldLabel>入金期日：何か月後</FieldLabel>
-                  <Input
-                    inputMode="numeric"
-                    placeholder="翌月なら 1"
-                    value={editing.paymentMonthOffset}
-                    onChange={(event) => setEditing({ ...editing, paymentMonthOffset: event.target.value })}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel>入金期日：何日</FieldLabel>
-                  <Input
-                    inputMode="numeric"
-                    placeholder="月末なら 31"
-                    value={editing.paymentDay}
-                    onChange={(event) => setEditing({ ...editing, paymentDay: event.target.value })}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel>返品伝票の読取</FieldLabel>
-                  <select
-                    className={selectClassName}
-                    value={editing.returnSlipFormat}
-                    onChange={(event) =>
-                      setEditing({ ...editing, returnSlipFormat: event.target.value as "" | "oyama" })
-                    }
-                  >
-                    <option value="">手入力のみ</option>
-                    <option value="oyama">大山形式</option>
-                  </select>
-                </Field>
-              </>
-            ) : null}
-            <label className="flex items-center gap-2 text-sm">
+      <CardContent className="grid gap-2">
+        {wholesalers.length > 0 ? (
+          <div className={columns}>
+            <span className={rowLabelClassName}>freeeの取引先</span>
+            <span className={rowLabelClassName}>入金期日</span>
+            <span className={rowLabelClassName}>自動作成</span>
+            <span />
+          </div>
+        ) : null}
+        {wholesalers.map((partner) => (
+          <div key={partner.id} className={columns}>
+            <select
+              aria-label="freeeの取引先"
+              className={selectClassName}
+              value={partner.freeePartnerId ?? ""}
+              onChange={(event) =>
+                void save(partner, { freeePartnerId: event.target.value ? Number(event.target.value) : null })
+              }
+            >
+              {partner.freeePartnerId === null ? (
+                <option value="">{partner.name}（取引先を選んでください）</option>
+              ) : null}
+              {partnerOptions
+                .filter((option) => option.id === partner.freeePartnerId || !usedIds.has(option.id))
+                .map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+            </select>
+            <select
+              aria-label="入金期日"
+              className={selectClassName}
+              value={partner.paymentMonthOffset === 2 ? "2" : "1"}
+              onChange={(event) => void save(partner, { paymentMonthOffset: Number(event.target.value) })}
+            >
+              <option value="1">翌月末</option>
+              <option value="2">翌々月末</option>
+            </select>
+            <label className="flex items-center gap-1.5 text-sm">
               <input
                 type="checkbox"
-                checked={editing.autoCreateEnabled}
-                onChange={(event) => setEditing({ ...editing, autoCreateEnabled: event.target.checked })}
+                checked={partner.autoCreateEnabled}
+                onChange={(event) => void save(partner, { autoCreateEnabled: event.target.checked })}
               />
-              最終営業日に自動作成する
+              する
             </label>
-            <div className="flex gap-2 md:col-span-4">
-              <Button onClick={() => void save()} disabled={isSaving}>
-                {isSaving ? "保存中…" : "保存"}
-              </Button>
-              <Button variant="outline" onClick={() => setEditing(null)} disabled={isSaving}>
-                キャンセル
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div>
-            <Button variant="outline" onClick={() => setEditing(toPartnerDraft())}>
-              宛先を追加
+            <Button variant="outline" size="sm" onClick={() => remove(partner)}>
+              削除
             </Button>
           </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-function SupplierSettings({ settings, run }: { settings: BillingSettingsData; run: RunAction }) {
-  const wholesalers = settings.partners.filter((partner) => partner.kind === "wholesaler");
-
-  async function update(
-    supplier: BillingSupplierSetting,
-    next: { billingMode: BillingSupplierMode; billingPartnerId: string | null },
-  ) {
-    // 「請求する」に切り替えただけで問屋が未選択のときは、選ばれるまで保存しない。
-    if (next.billingMode === "invoice" && !next.billingPartnerId) {
-      return;
-    }
-
-    await run(() =>
-      updateSupplierBilling({
-        supplierId: supplier.id,
-        billingMode: next.billingMode,
-        billingPartnerId: next.billingPartnerId,
-      }),
-    );
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-xl">卸先の請求先</CardTitle>
-        <CardDescription>
-          卸先はメーカーごとに登録されているので、どのfreeeの問屋宛てに請求するかを選びます。
-          同じ問屋を選んだ卸先の売上は、1枚の請求書にまとまります。未設定のまま売上があると、帳票の画面で注意が出ます。
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="overflow-x-auto">
-        <Table className="min-w-[720px]">
-          <TableHeader>
-            <TableRow>
-              <TableHead>卸先</TableHead>
-              <TableHead>メーカー</TableHead>
-              <TableHead>請求</TableHead>
-              <TableHead>請求先の問屋</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {settings.suppliers.map((supplier) => (
-              <SupplierRow key={supplier.id} supplier={supplier} wholesalers={wholesalers} onUpdate={update} />
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
-  );
-}
-
-function SupplierRow({
-  supplier,
-  wholesalers,
-  onUpdate,
-}: {
-  supplier: BillingSupplierSetting;
-  wholesalers: BillingPartnerSetting[];
-  onUpdate: (
-    supplier: BillingSupplierSetting,
-    next: { billingMode: BillingSupplierMode; billingPartnerId: string | null },
-  ) => Promise<void>;
-}) {
-  const [mode, setMode] = useState<BillingSupplierMode>(supplier.billingMode);
-  const [partnerId, setPartnerId] = useState(supplier.billingPartnerId ?? "");
-
-  return (
-    <TableRow>
-      <TableCell>{supplier.name}</TableCell>
-      <TableCell>{supplier.clientName}</TableCell>
-      <TableCell>
-        <select
-          className={selectClassName}
-          value={mode}
-          onChange={(event) => {
-            const nextMode = event.target.value as BillingSupplierMode;
-
-            setMode(nextMode);
-            void onUpdate(supplier, { billingMode: nextMode, billingPartnerId: partnerId || null });
-          }}
-        >
-          <option value="unset">未設定</option>
-          <option value="invoice">請求する</option>
-          <option value="excluded">請求しない</option>
-        </select>
-      </TableCell>
-      <TableCell>
-        <select
-          className={selectClassName}
-          value={partnerId}
-          disabled={mode !== "invoice"}
-          onChange={(event) => {
-            setPartnerId(event.target.value);
-            void onUpdate(supplier, { billingMode: mode, billingPartnerId: event.target.value || null });
-          }}
-        >
-          <option value="">選んでください</option>
-          {wholesalers.map((partner) => (
-            <option key={partner.id} value={partner.id}>
-              {partner.name}
-            </option>
-          ))}
-        </select>
-      </TableCell>
-    </TableRow>
-  );
-}
-
-function ClientSettings({ settings, run }: { settings: BillingSettingsData; run: RunAction }) {
-  const makers = settings.partners.filter((partner) => partner.kind === "maker");
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-xl">メーカーの宛先と最低手数料</CardTitle>
-        <CardDescription>
-          発注書と最低手数料の差額請求の宛先を選びます。最低手数料（月額10万円・税抜）は、開始月から終了月までの月にだけ適用します。
-          開始月が空なら適用しません。終了月が空なら、契約が続いているものとして適用し続けます。
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="overflow-x-auto">
-        <Table className="min-w-[760px]">
-          <TableHeader>
-            <TableRow>
-              <TableHead>メーカー</TableHead>
-              <TableHead>freeeの宛先</TableHead>
-              <TableHead>最低手数料の開始月</TableHead>
-              <TableHead>最低手数料の終了月</TableHead>
-              <TableHead />
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {settings.clients.map((client) => (
-              <ClientRow key={client.id} client={client} makers={makers} run={run} />
-            ))}
-          </TableBody>
-        </Table>
-      </CardContent>
-    </Card>
-  );
-}
-
-function ClientRow({
-  client,
-  makers,
-  run,
-}: {
-  client: BillingClient;
-  makers: BillingPartnerSetting[];
-  run: RunAction;
-}) {
-  const [partnerId, setPartnerId] = useState(client.billingPartnerId ?? "");
-  const [startMonth, setStartMonth] = useState(client.minimumFeeStartMonth ?? "");
-  const [endMonth, setEndMonth] = useState(client.minimumFeeEndMonth ?? "");
-  const isChanged =
-    partnerId !== (client.billingPartnerId ?? "") ||
-    startMonth !== (client.minimumFeeStartMonth ?? "") ||
-    endMonth !== (client.minimumFeeEndMonth ?? "");
-
-  return (
-    <TableRow>
-      <TableCell>{client.name}</TableCell>
-      <TableCell>
-        <select className={selectClassName} value={partnerId} onChange={(event) => setPartnerId(event.target.value)}>
-          <option value="">未設定</option>
-          {makers.map((partner) => (
-            <option key={partner.id} value={partner.id}>
-              {partner.name}
-            </option>
-          ))}
-        </select>
-      </TableCell>
-      <TableCell>
-        <Input type="month" value={startMonth} onChange={(event) => setStartMonth(event.target.value)} />
-      </TableCell>
-      <TableCell>
-        <Input type="month" value={endMonth} onChange={(event) => setEndMonth(event.target.value)} />
-      </TableCell>
-      <TableCell className="text-right">
-        <Button
-          size="sm"
-          disabled={!isChanged}
-          onClick={() =>
-            void run(() =>
-              updateClientBilling({
-                clientId: client.id,
-                billingPartnerId: partnerId || null,
-                minimumFeeStartMonth: startMonth || null,
-                minimumFeeEndMonth: endMonth || null,
-              }),
-            )
-          }
-        >
-          保存
-        </Button>
-      </TableCell>
-    </TableRow>
-  );
-}
-
-function HolidaySettings({ settings, run }: { settings: BillingSettingsData; run: RunAction }) {
-  const [date, setDate] = useState("");
-  const [name, setName] = useState("");
-  const holidayDates = useMemo(() => settings.holidays.map((holiday) => holiday.date), [settings.holidays]);
-  const currentMonth = jstCurrentMonth();
-  const nextRunDate = lastBusinessDayOfMonth(currentMonth, holidayDates);
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-xl">会社の休業日</CardTitle>
-        <CardDescription>
-          最終営業日は、土日・祝日とここに登録した休業日を除いた月の最後の平日です。年末年始などを登録してください。
-          今月（{currentMonth}）の最終営業日は {nextRunDate ?? "なし"} です。
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="grid gap-3">
-        <div className="flex flex-wrap items-end gap-2">
-          <Field className="w-[180px]">
-            <FieldLabel>日付</FieldLabel>
-            <Input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
-          </Field>
-          <Field className="w-[240px]">
-            <FieldLabel>名前（任意）</FieldLabel>
-            <Input value={name} placeholder="年末休業 など" onChange={(event) => setName(event.target.value)} />
-          </Field>
-          <Button
-            disabled={!date}
-            onClick={async () => {
-              if (await run(() => saveCompanyHoliday({ date, name }))) {
-                setDate("");
-                setName("");
+        ))}
+        <div className="max-w-sm">
+          <select
+            aria-label="宛先を追加"
+            className={selectClassName}
+            value=""
+            disabled={addable.length === 0}
+            onChange={(event) => {
+              if (event.target.value) {
+                add(Number(event.target.value));
               }
             }}
           >
-            追加
-          </Button>
+            <option value="">＋ 宛先を追加（取引先を選ぶ）</option>
+            {addable.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.name}
+              </option>
+            ))}
+          </select>
         </div>
-        {settings.holidays.length === 0 ? (
-          <p className="text-sm text-muted-foreground">休業日は登録されていません。</p>
-        ) : (
-          <Table className="max-w-[520px]">
-            <TableBody>
-              {settings.holidays.map((holiday) => (
-                <TableRow key={holiday.date}>
-                  <TableCell>{holiday.date}</TableCell>
-                  <TableCell>{holiday.name}</TableCell>
-                  <TableCell className="text-right">
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      onClick={() => void run(() => deleteCompanyHoliday(holiday.date))}
-                    >
-                      削除
-                    </Button>
-                  </TableCell>
-                </TableRow>
+      </CardContent>
+    </Card>
+  );
+}
+
+const EXCLUDED_VALUE = "__excluded";
+
+/** 卸先ごとの請求先。行ごとに、請求先の問屋か「請求しない」を1つ選ぶだけ。 */
+function SupplierSettings({ settings, run }: { settings: BillingSettingsData; run: RunAction }) {
+  const wholesalers = settings.partners.filter((partner) => partner.kind === "wholesaler");
+
+  function update(supplier: BillingSupplierSetting, value: string) {
+    const billingMode: BillingSupplierMode = value === "" ? "unset" : value === EXCLUDED_VALUE ? "excluded" : "invoice";
+
+    void run(() =>
+      updateSupplierBilling({
+        supplierId: supplier.id,
+        billingMode,
+        billingPartnerId: billingMode === "invoice" ? value : null,
+      }),
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-xl">卸先ごとの請求先</CardTitle>
+        <CardDescription>
+          卸先の売上を、どの問屋あてに請求するかを選びます。同じ問屋を選んだ卸先は、1枚の請求書にまとまります。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-2">
+        {settings.suppliers.map((supplier) => (
+          <div
+            key={supplier.id}
+            className="grid grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] items-center gap-2 text-sm"
+          >
+            <span>
+              {supplier.name} × {supplier.clientName}
+            </span>
+            <select
+              aria-label={`${supplier.name} × ${supplier.clientName} の請求先`}
+              className={selectClassName}
+              value={
+                supplier.billingMode === "excluded"
+                  ? EXCLUDED_VALUE
+                  : supplier.billingMode === "invoice"
+                    ? (supplier.billingPartnerId ?? "")
+                    : ""
+              }
+              onChange={(event) => update(supplier, event.target.value)}
+            >
+              <option value="">選んでください</option>
+              {wholesalers.map((partner) => (
+                <option key={partner.id} value={partner.id}>
+                  {partner.name}
+                </option>
               ))}
-            </TableBody>
-          </Table>
-        )}
+              <option value={EXCLUDED_VALUE}>請求しない</option>
+            </select>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+/** メーカーの発注書・最低保証金の宛先。freeeの取引先を直接選び、最低保証金の開始月を入れるだけ。 */
+function MakerSettings({
+  settings,
+  run,
+  partnerOptions,
+}: {
+  settings: BillingSettingsData;
+  run: RunAction;
+  partnerOptions: FreeePartnerOption[];
+}) {
+  const partnersById = new Map(settings.partners.map((partner) => [partner.id, partner]));
+  const columns = "grid grid-cols-[minmax(0,1.2fr)_minmax(0,1.3fr)_minmax(0,1fr)_auto] items-center gap-2 text-sm";
+
+  function choosePartner(client: BillingClient, value: string) {
+    const option = partnerOptions.find((candidate) => candidate.id === Number(value));
+
+    void run(() =>
+      setClientFreeePartner({
+        clientId: client.id,
+        freeePartnerId: option ? option.id : null,
+        freeePartnerName: option?.name ?? "",
+      }),
+    );
+  }
+
+  function changeStartMonth(client: BillingClient, value: string) {
+    const startMonth = value || null;
+    // 終了月は画面に出さない。開始月より前になってしまう場合だけ外す。
+    const endMonth =
+      startMonth && client.minimumFeeEndMonth && client.minimumFeeEndMonth < startMonth
+        ? null
+        : client.minimumFeeEndMonth;
+
+    void run(() =>
+      updateClientBilling({
+        clientId: client.id,
+        billingPartnerId: client.billingPartnerId,
+        minimumFeeStartMonth: startMonth,
+        minimumFeeEndMonth: endMonth,
+      }),
+    );
+  }
+
+  function changeAutoCreate(partner: BillingPartnerSetting, autoCreateEnabled: boolean) {
+    void run(() =>
+      saveBillingPartner({
+        id: partner.id,
+        kind: "maker",
+        name: partner.name,
+        freeePartnerId: partner.freeePartnerId,
+        paymentMonthOffset: null,
+        paymentDay: null,
+        returnSlipFormat: null,
+        autoCreateEnabled,
+      }),
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-xl">メーカーの宛先</CardTitle>
+        <CardDescription>
+          発注書と最低保証金の宛先です。最低保証金を請求しないメーカーは、開始月を空のままにします。
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-2">
+        <div className={columns}>
+          <span className={rowLabelClassName}>メーカー</span>
+          <span className={rowLabelClassName}>freeeの取引先</span>
+          <span className={rowLabelClassName}>最低保証金の開始月</span>
+          <span className={rowLabelClassName}>自動作成</span>
+        </div>
+        {settings.clients.map((client) => {
+          const partner = client.billingPartnerId ? partnersById.get(client.billingPartnerId) : undefined;
+
+          return (
+            <div key={client.id} className={columns}>
+              <span>{client.name}</span>
+              <select
+                aria-label={`${client.name} のfreeeの取引先`}
+                className={selectClassName}
+                value={partner?.freeePartnerId ?? ""}
+                onChange={(event) => choosePartner(client, event.target.value)}
+              >
+                <option value="">{partner && partner.freeePartnerId === null ? `${partner.name}（取引先を選んでください）` : "なし"}</option>
+                {partnerOptions.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.name}
+                  </option>
+                ))}
+              </select>
+              <Input
+                type="month"
+                aria-label={`${client.name} の最低保証金の開始月`}
+                value={client.minimumFeeStartMonth ?? ""}
+                onChange={(event) => changeStartMonth(client, event.target.value)}
+              />
+              <label className="flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  disabled={!partner}
+                  checked={partner?.autoCreateEnabled ?? false}
+                  onChange={(event) => partner && changeAutoCreate(partner, event.target.checked)}
+                />
+                する
+              </label>
+            </div>
+          );
+        })}
       </CardContent>
     </Card>
   );

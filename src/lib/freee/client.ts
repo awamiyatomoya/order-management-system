@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  FREEE_ACCOUNTING_API_BASE,
   FREEE_INVOICE_API_BASE,
   FREEE_TOKEN_URL,
   getFreeeConfig,
@@ -433,3 +434,69 @@ export function createFreeeApi(supabase: SupabaseClient, config: FreeeConfig = g
 }
 
 export type FreeeApi = ReturnType<typeof createFreeeApi>;
+
+export type FreeePartner = { id: number; name: string };
+
+/**
+ * freeeの取引先の一覧（会計API、読み取りだけ）。設定画面で、宛先を番号ではなく名前で選ぶために使う。
+ * 100件ずつ読み、多くても2,000件で打ち切る。
+ */
+export async function listFreeePartners(
+  supabase: SupabaseClient,
+  config: FreeeConfig = getFreeeConfig(),
+): Promise<FreeePartner[]> {
+  const partners: FreeePartner[] = [];
+
+  for (let offset = 0; offset < 2000; offset += 100) {
+    const url = new URL(`${FREEE_ACCOUNTING_API_BASE}/partners`);
+
+    url.searchParams.set("company_id", String(config.companyId));
+    url.searchParams.set("limit", "100");
+    url.searchParams.set("offset", String(offset));
+
+    let page: { id?: unknown; name?: unknown }[] | null = null;
+
+    for (let attempt = 0; attempt < 2 && page === null; attempt += 1) {
+      const token = await getFreeeAccessToken(supabase, config, { force: attempt > 0 });
+      const response = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        cache: "no-store",
+      });
+
+      // トークンが無効と言われたら、1回だけ取り直してやり直す。
+      if (response.status === 401 && attempt === 0) {
+        continue;
+      }
+
+      const text = await response.text();
+
+      if (!response.ok) {
+        throw new FreeeApiError(
+          `freeeの取引先を読めませんでした（HTTP ${response.status}）: ${text.slice(0, 200)}`,
+          response.status,
+          text,
+        );
+      }
+
+      page = ((text ? JSON.parse(text) : {}) as { partners?: { id?: unknown; name?: unknown }[] }).partners ?? [];
+    }
+
+    if (page === null) {
+      throw new FreeeApiError("freeeの認証に失敗しました。", 401, "");
+    }
+
+    for (const partner of page) {
+      const id = Number(partner.id);
+
+      if (Number.isSafeInteger(id) && id > 0) {
+        partners.push({ id, name: String(partner.name ?? "") });
+      }
+    }
+
+    if (page.length < 100) {
+      break;
+    }
+  }
+
+  return partners.sort((a, b) => a.name.localeCompare(b.name, "ja"));
+}

@@ -21,6 +21,8 @@ const REQUIRED_VARIABLES = [
 export const FREEE_AUTHORIZE_URL = "https://accounts.secure.freee.co.jp/public_api/authorize";
 export const FREEE_TOKEN_URL = "https://accounts.secure.freee.co.jp/public_api/token";
 export const FREEE_INVOICE_API_BASE = "https://api.freee.co.jp/iv";
+/** 会計API。取引先の一覧を読むのに使う。 */
+export const FREEE_ACCOUNTING_API_BASE = "https://api.freee.co.jp/api/1";
 
 /** 未設定の環境変数の名前を返す。全部そろっていれば空。 */
 export function missingFreeeVariables() {
