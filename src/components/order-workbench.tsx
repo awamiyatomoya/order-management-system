@@ -135,9 +135,13 @@ import { filterImportBatchesForOrderFiles } from "@/lib/import-batch-display";
 import { createId } from "@/lib/uuid";
 import {
   readSelectedClientId,
+  readShowEndedClients,
   resolveSelectedClientId,
   writeSelectedClientId,
+  writeShowEndedClients,
 } from "@/lib/selected-client-storage";
+import { clientHiddenFromMonth, filterActiveClients, isClientEnded } from "@/lib/client-contract";
+import { jstCurrentMonth } from "@/lib/business-days";
 
 type ProductForm = {
   jan: string;
@@ -162,6 +166,8 @@ type ClientMasterDraft = {
   id: string;
   name: string;
   fbpFeeRate: string;
+  /** 契約終了月（YYYY-MM）。空なら契約中。 */
+  contractEndMonth: string;
 };
 
 type DeliveryDestinationForm = {
@@ -261,8 +267,12 @@ type FileReadResult =
       text: string;
     };
 
-function getInitialSelection(initialData: OrderWorkbenchInitialData, preferredClientId?: string) {
-  const clientId = resolveSelectedClientId(initialData.clients, {
+function getInitialSelection(
+  initialData: OrderWorkbenchInitialData,
+  currentMonth: string,
+  preferredClientId?: string,
+) {
+  const clientId = resolveSelectedClientId(filterActiveClients(initialData.clients, currentMonth), {
     urlClientId: preferredClientId,
   });
   const firstSupplier = initialData.suppliers.find((supplier) => supplier.clientId === clientId);
@@ -834,8 +844,20 @@ export function OrderWorkbench({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const initialSelection = getInitialSelection(initialData, initialClientId);
-  const [clients, setClients] = useState<Client[]>(initialData.clients);
+  const [currentMonth] = useState(() => jstCurrentMonth());
+  const initialSelection = getInitialSelection(initialData, currentMonth, initialClientId);
+  // allClients は契約が終了したクライアントも含む（名前の表示用）。clients は画面の選択肢に出すものだけ。
+  const [allClients, setClients] = useState<Client[]>(initialData.clients);
+  const [showEndedClients, setShowEndedClients] = useState(false);
+  const clients = useMemo(
+    () => (showEndedClients ? allClients : filterActiveClients(allClients, currentMonth)),
+    [allClients, currentMonth, showEndedClients],
+  );
+  const endedClientIds = useMemo(
+    () => allClients.filter((client) => isClientEnded(client, currentMonth)).map((client) => client.id),
+    [allClients, currentMonth],
+  );
+  const hiddenClientIdsKey = showEndedClients ? "" : endedClientIds.join(",");
   const [suppliers, setSuppliers] = useState<Supplier[]>(initialData.suppliers);
   const [selectedClientId, setSelectedClientId] = useState(initialSelection.clientId);
   const [selectedSupplierId, setSelectedSupplierId] = useState(initialSelection.supplierId);
@@ -1191,7 +1213,7 @@ export function OrderWorkbench({
           product.jan,
           product.name,
           product.cooolaCode,
-          getClientName(product.clientId, clients),
+          getClientName(product.clientId, allClients),
         ]
           .join(" ")
           .toLowerCase()
@@ -1199,7 +1221,7 @@ export function OrderWorkbench({
 
       return matchesClient && matchesKeyword;
     });
-  }, [clients, productClientFilter, productSearch, products, view]);
+  }, [allClients, productClientFilter, productSearch, products, view]);
   const exportCandidateProducts = useMemo(() => {
     const keyword = productExportSearch.trim().toLowerCase();
 
@@ -1213,7 +1235,7 @@ export function OrderWorkbench({
           product.name,
           product.formalProductName,
           product.productNameKana,
-          getClientName(product.clientId, clients),
+          getClientName(product.clientId, allClients),
         ]
           .join(" ")
           .toLowerCase()
@@ -1221,7 +1243,7 @@ export function OrderWorkbench({
 
       return matchesClient && matchesKeyword;
     });
-  }, [clients, productExportClientFilter, productExportSearch, products]);
+  }, [allClients, productExportClientFilter, productExportSearch, products]);
   const selectedProductExportKeySet = useMemo(
     () => new Set(selectedProductExportKeys),
     [selectedProductExportKeys],
@@ -1311,7 +1333,13 @@ export function OrderWorkbench({
 
   useEffect(() => {
     const persistedClientId = readSelectedClientId();
-    const resolvedClientId = resolveSelectedClientId(clients, {
+    const showEnded = readShowEndedClients();
+
+    if (showEnded) {
+      setShowEndedClients(true);
+    }
+
+    const resolvedClientId = resolveSelectedClientId(showEnded ? allClients : clients, {
       urlClientId: initialClientId,
       persistedClientId,
     });
@@ -1379,7 +1407,11 @@ export function OrderWorkbench({
 
     if (!skippedInitialProductPageLoadRef.current) {
       skippedInitialProductPageLoadRef.current = true;
-      return;
+
+      // 最初の一覧はサーバーが用意している。終了したクライアントを隠すときだけ、読み直す。
+      if (!hiddenClientIdsKey) {
+        return;
+      }
     }
 
     let isActive = true;
@@ -1391,6 +1423,7 @@ export function OrderWorkbench({
           search: productSearch,
           page: productPage,
           pageSize: masterPageSize,
+          excludeClientIds: hiddenClientIdsKey ? hiddenClientIdsKey.split(",") : [],
         });
 
         if (!isActive) {
@@ -1419,7 +1452,7 @@ export function OrderWorkbench({
       isActive = false;
       window.clearTimeout(timeoutId);
     };
-  }, [productClientFilter, productPage, productSearch, view]);
+  }, [hiddenClientIdsKey, productClientFilter, productPage, productSearch, view]);
 
   function handleFileChange(file: File | null) {
     if (!file) {
@@ -1601,7 +1634,7 @@ export function OrderWorkbench({
         ? `怪しい点があるため受注は保存していません。${saveResult.message}`
         : saveResult.message;
       showImportErrorPopup(draft.errors, message, {
-        selectedClientName: getClientName(selectedClientId, clients),
+        selectedClientName: getClientName(selectedClientId, allClients),
       });
       setNotice(message);
       return;
@@ -2258,7 +2291,7 @@ export function OrderWorkbench({
     for (const draft of productMasterDrafts) {
       const normalizedProduct = normalizeProductDraft(draft, draft.originalClientId);
       const janChanged = normalizedProduct.product.jan !== draft.originalJan;
-      const draftClient = clients.find((client) => client.id === draft.originalClientId);
+      const draftClient = allClients.find((client) => client.id === draft.originalClientId);
       const draftClientFbpFeeRate = draftClient?.fbpFeeRate ?? 0.08;
 
       if (
@@ -2322,7 +2355,7 @@ export function OrderWorkbench({
         )
       ) {
         setProductNotice(
-          `${getClientName(draft.originalClientId, clients)} / ${normalizedProduct.product.jan} の仕切価格と定価から算出した掛け率が、FBP手数料率（${formatNullableRate(draftClientFbpFeeRate)}）以下です。`,
+          `${getClientName(draft.originalClientId, allClients)} / ${normalizedProduct.product.jan} の仕切価格と定価から算出した掛け率が、FBP手数料率（${formatNullableRate(draftClientFbpFeeRate)}）以下です。`,
         );
         return;
       }
@@ -2413,7 +2446,7 @@ export function OrderWorkbench({
       return;
     }
 
-    const confirmed = window.confirm(`${getClientName(clientId, clients)} / JAN ${jan} を商品マスタから削除します。よろしいですか？`);
+    const confirmed = window.confirm(`${getClientName(clientId, allClients)} / JAN ${jan} を商品マスタから削除します。よろしいですか？`);
 
     if (!confirmed) {
       return;
@@ -2553,7 +2586,7 @@ export function OrderWorkbench({
     if (draft.errors.length > 0) {
       const message = "商品登録後もエラーが残っています。";
       showImportErrorPopup(draft.errors, message, {
-        selectedClientName: getClientName(selectedClientId, clients),
+        selectedClientName: getClientName(selectedClientId, allClients),
       });
       setNotice(message);
       return;
@@ -2929,7 +2962,7 @@ export function OrderWorkbench({
       workbook,
       buildProductMasterExportFileName({
         clientName:
-          productExportClientFilter === "all" ? "すべて" : getClientName(productExportClientFilter, clients),
+          productExportClientFilter === "all" ? "すべて" : getClientName(productExportClientFilter, allClients),
         search: productExportSearch,
       }),
     );
@@ -3138,6 +3171,16 @@ export function OrderWorkbench({
     setClientNotice("クライアントマスタの編集をキャンセルしました。");
   }
 
+  function changeShowEndedClients(show: boolean) {
+    writeShowEndedClients(show);
+    setShowEndedClients(show);
+
+    // 終了したクライアントを選んだまま隠すと、選択肢に無いクライアントが選ばれた状態になるので、選び直す。
+    if (!show && endedClientIds.includes(selectedClientId)) {
+      handleClientChange(filterActiveClients(allClients, currentMonth)[0]?.id ?? "");
+    }
+  }
+
   function updateClientMasterDraft(index: number, patch: Partial<ClientMasterDraft>) {
     setClientMasterDrafts((current) =>
       current.map((draft, draftIndex) =>
@@ -3152,7 +3195,8 @@ export function OrderWorkbench({
     for (const draft of clientMasterDrafts) {
       const normalizedName = draft.name.trim();
       const fbpFeeRate = parseRatePercent(draft.fbpFeeRate.trim());
-      const currentClient = clients.find((client) => client.id === draft.id);
+      const contractEndMonth = draft.contractEndMonth || null;
+      const currentClient = allClients.find((client) => client.id === draft.id);
 
       if (!normalizedName) {
         setClientNotice("クライアント名を入力してください。");
@@ -3168,11 +3212,16 @@ export function OrderWorkbench({
         continue;
       }
 
-      if (currentClient.name !== normalizedName || currentClient.fbpFeeRate !== fbpFeeRate) {
+      if (
+        currentClient.name !== normalizedName ||
+        currentClient.fbpFeeRate !== fbpFeeRate ||
+        currentClient.contractEndMonth !== contractEndMonth
+      ) {
         changedClients.push({
           id: draft.id,
           name: normalizedName,
           fbpFeeRate,
+          contractEndMonth,
         });
       }
     }
@@ -3200,6 +3249,16 @@ export function OrderWorkbench({
     setClients((current) =>
       current.map((client) => changedClients.find((nextClient) => nextClient.id === client.id) ?? client),
     );
+
+    // いま選んでいるクライアントが終了して選択肢から外れるなら、選び直す。
+    const selectedChange = changedClients.find((client) => client.id === selectedClientId);
+    if (selectedChange && !showEndedClients && isClientEnded(selectedChange, currentMonth)) {
+      const nextClient = filterActiveClients(allClients, currentMonth).find(
+        (client) => !changedClients.some((changed) => changed.id === client.id && isClientEnded(changed, currentMonth)),
+      );
+      handleClientChange(nextClient?.id ?? "");
+    }
+
     setClientMasterDrafts([]);
     setIsEditingClientMaster(false);
     setClientNotice(`${changedClients.length}件のクライアント情報を更新しました。`);
@@ -3473,6 +3532,7 @@ export function OrderWorkbench({
               {isEditingClientMaster ? (
                 <p className="text-sm text-muted-foreground">
                   クライアント名とFBP手数料率をまとめて編集できます。8%の場合は 8 と入力してください。
+                  契約が終わったクライアントは、契約終了月を入れると、その翌々月から画面の選択肢に出なくなります（記録は消えません）。
                 </p>
               ) : null}
               <Table>
@@ -3480,6 +3540,9 @@ export function OrderWorkbench({
                   <TableRow>
                     <TableHead>クライアント名</TableHead>
                     <TableHead>FBP手数料率</TableHead>
+                    {isEditingClientMaster || clients.some((client) => client.contractEndMonth) ? (
+                      <TableHead>契約終了月</TableHead>
+                    ) : null}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -3504,16 +3567,46 @@ export function OrderWorkbench({
                               }
                             />
                           </TableCell>
+                          <TableCell>
+                            <Input
+                              type="month"
+                              value={draft.contractEndMonth}
+                              className="w-[170px]"
+                              aria-label={`${draft.name} の契約終了月`}
+                              onChange={(event) =>
+                                updateClientMasterDraft(index, { contractEndMonth: event.target.value })
+                              }
+                            />
+                          </TableCell>
                         </TableRow>
                       ))
                     : clients.map((client) => (
                         <TableRow key={client.id}>
                           <TableCell>{client.name}</TableCell>
                           <TableCell>{formatNullableRate(client.fbpFeeRate)}</TableCell>
+                          {clients.some((candidate) => candidate.contractEndMonth) ? (
+                            <TableCell>
+                              {client.contractEndMonth
+                                ? isClientEnded(client, currentMonth)
+                                  ? `${formatMonthJa(client.contractEndMonth)}（終了）`
+                                  : `${formatMonthJa(client.contractEndMonth)}（${formatMonthJa(clientHiddenFromMonth(client.contractEndMonth))}から出なくなります）`
+                                : ""}
+                            </TableCell>
+                          ) : null}
                         </TableRow>
                       ))}
                 </TableBody>
               </Table>
+              {endedClientIds.length > 0 && !isEditingClientMaster ? (
+                <label className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={showEndedClients}
+                    onChange={(event) => changeShowEndedClients(event.target.checked)}
+                  />
+                  終了したクライアントも表示する（{endedClientIds.length}件）
+                </label>
+              ) : null}
             </Panel>
           </section>
         ) : null}
@@ -3816,7 +3909,7 @@ export function OrderWorkbench({
                                   aria-label={`${product.name} をExcel出力対象にする`}
                                 />
                               </TableCell>
-                              <TableCell>{getClientName(product.clientId, clients)}</TableCell>
+                              <TableCell>{getClientName(product.clientId, allClients)}</TableCell>
                               <TableCell>{product.name}</TableCell>
                               <TableCell className="font-mono text-xs">{product.jan}</TableCell>
                             </TableRow>
@@ -4775,7 +4868,7 @@ export function OrderWorkbench({
             }
           >
             <p className="text-sm text-muted-foreground">
-              {getClientName(selectedClientId, clients)} の取込成功した発注書のみ表示しています。取込に失敗したファイルは「取込履歴」で確認できます。同じファイルを複数回取り込んだ場合は、最新の1件だけを表示します。
+              {getClientName(selectedClientId, allClients)} の取込成功した発注書のみ表示しています。取込に失敗したファイルは「取込履歴」で確認できます。同じファイルを複数回取り込んだ場合は、最新の1件だけを表示します。
             </p>
             {savedImportBatches.length === 0 ? (
               <p className="text-sm text-muted-foreground">
@@ -6848,11 +6941,17 @@ function SearchInput({
   );
 }
 
+/** "2026-12" → "2026年12月"。 */
+function formatMonthJa(month: string) {
+  return `${Number(month.slice(0, 4))}年${Number(month.slice(5, 7))}月`;
+}
+
 function createClientMasterDraft(client: Client): ClientMasterDraft {
   return {
     id: client.id,
     name: client.name,
     fbpFeeRate: formatRatePercentInput(client.fbpFeeRate),
+    contractEndMonth: client.contractEndMonth ?? "",
   };
 }
 

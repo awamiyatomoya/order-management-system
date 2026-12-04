@@ -346,6 +346,14 @@ test("最低手数料の適用月は開始月と終了月を含む。開始月�
   assert.equal(isMinimumFeeMonth({ minimumFeeStartMonth: "2026-01", minimumFeeEndMonth: null }, MONTH), true);
 });
 
+test("契約の終了月があれば、最低手数料はその月の分までで止まる", () => {
+  const client = { minimumFeeStartMonth: "2026-01", minimumFeeEndMonth: null };
+
+  assert.equal(isMinimumFeeMonth({ ...client, contractEndMonth: "2026-11" }, MONTH), true);
+  assert.equal(isMinimumFeeMonth({ ...client, contractEndMonth: "2026-10" }, MONTH), false);
+  assert.equal(isMinimumFeeMonth({ ...client, contractEndMonth: null }, MONTH), true);
+});
+
 test("返品が売上を上回ってマイナスになる帳票は作成を止める", () => {
   const result = buildMonthlyBilling(buildInput({ sales: [buildSale({ qty: 10 })], returns: [buildReturn()] }));
   const invoice = findDocument(result, "wholesaler_invoice");

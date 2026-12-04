@@ -10,6 +10,8 @@ import {
   type BillingSettingsData,
   type FreeePartnerOption,
 } from "@/lib/billing/types";
+import { jstCurrentMonth } from "@/lib/business-days";
+import { isClientEnded } from "@/lib/client-contract";
 import { listFreeePartners } from "@/lib/freee/client";
 import { missingFreeeVariables } from "@/lib/freee/config";
 import { requirePermission } from "@/lib/supabase/auth-actions";
@@ -91,7 +93,7 @@ export async function readBillingSettings(): Promise<BillingActionResult<Billing
   const supabase = createServerSupabaseClient();
 
   try {
-    const [clients, suppliers, partnersResult, holidaysResult] = await Promise.all([
+    const [allClients, allSuppliers, partnersResult, holidaysResult] = await Promise.all([
       readBillingClients(supabase),
       readBillingSuppliers(supabase),
       supabase.from("billing_partners").select(PARTNER_COLUMNS).order("kind").order("name"),
@@ -105,7 +107,13 @@ export async function readBillingSettings(): Promise<BillingActionResult<Billing
       throw new Error(holidaysResult.error.message);
     }
 
+    // 契約が終了したクライアントは、設定の行に出さない（設定そのものは消さない）。
+    const currentMonth = jstCurrentMonth();
+    const clients = allClients.filter(
+      (client) => !isClientEnded({ contractEndMonth: client.contractEndMonth ?? null }, currentMonth),
+    );
     const clientNames = new Map(clients.map((client) => [client.id, client.name]));
+    const suppliers = allSuppliers.filter((supplier) => clientNames.has(supplier.clientId));
 
     return {
       ok: true,

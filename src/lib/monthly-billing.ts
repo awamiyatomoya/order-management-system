@@ -54,6 +54,8 @@ export type BillingClient = {
   minimumFeeStartMonth: string | null;
   /** 最低手数料を適用する最後の月（YYYY-MM）。null なら終了月なし。 */
   minimumFeeEndMonth: string | null;
+  /** 契約が終わった月（YYYY-MM）。最低手数料はこの月の分まで。無ければ契約中。 */
+  contractEndMonth?: string | null;
 };
 
 export type BillingSupplierMode = "unset" | "invoice" | "excluded";
@@ -294,9 +296,12 @@ export function buildMonthlyBilling(input: MonthlyBillingInput): MonthlyBillingR
   return { month: input.month, documents, clientSummaries, globalIssues };
 }
 
-/** 最低手数料を適用する月かどうか。開始月が無ければ適用しない。終了月が無ければ終わりなし。 */
+/**
+ * 最低手数料を適用する月かどうか。開始月が無ければ適用しない。終了月が無ければ終わりなし。
+ * 契約の終了月があれば、その月の分までで止まる。
+ */
 export function isMinimumFeeMonth(
-  client: Pick<BillingClient, "minimumFeeStartMonth" | "minimumFeeEndMonth">,
+  client: Pick<BillingClient, "minimumFeeStartMonth" | "minimumFeeEndMonth" | "contractEndMonth">,
   month: string,
 ) {
   if (!client.minimumFeeStartMonth) {
@@ -304,6 +309,10 @@ export function isMinimumFeeMonth(
   }
 
   if (month < client.minimumFeeStartMonth) {
+    return false;
+  }
+
+  if (client.contractEndMonth && month > client.contractEndMonth) {
     return false;
   }
 

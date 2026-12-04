@@ -11,6 +11,10 @@ const updateClientSchema = z.object({
   id: z.string().min(1),
   name: z.string().trim().min(1),
   fbpFeeRate: z.number().min(0),
+  contractEndMonth: z
+    .string()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+    .nullable(),
 });
 const defaultSupplierName = "サンプル卸";
 const defaultSupplierMappingKey = "sample-cosme-wholesale";
@@ -59,6 +63,7 @@ export async function saveClient(name: string): Promise<SaveClientResult> {
     id: crypto.randomUUID(),
     name: result.data,
     fbpFeeRate: 0.08,
+    contractEndMonth: null,
   };
   const supplier: Supplier = {
     id: crypto.randomUUID(),
@@ -119,6 +124,7 @@ export async function updateClient(params: {
   id: string;
   name: string;
   fbpFeeRate: number;
+  contractEndMonth: string | null;
 }): Promise<UpdateClientResult> {
   const access = await requirePermission("clients", "edit");
   if (!access.ok) {
@@ -130,7 +136,7 @@ export async function updateClient(params: {
   if (!result.success) {
     return {
       ok: false,
-      message: "クライアント名とFBP手数料率を確認してください。",
+      message: "クライアント名、FBP手数料率、契約終了月を確認してください。",
     };
   }
 
@@ -138,6 +144,7 @@ export async function updateClient(params: {
     id: result.data.id,
     name: result.data.name,
     fbpFeeRate: result.data.fbpFeeRate,
+    contractEndMonth: result.data.contractEndMonth,
   };
 
   if (!hasSupabaseServerEnv()) {
@@ -155,10 +162,19 @@ export async function updateClient(params: {
     .update({
       name: client.name,
       fbp_fee_rate: client.fbpFeeRate,
+      contract_end_month: client.contractEndMonth,
     })
     .eq("id", client.id);
 
   if (error) {
+    if (error.message.includes("contract_end_month")) {
+      return {
+        ok: false,
+        message:
+          "Supabaseに契約終了月のカラムがまだ反映されていません。マイグレーションを適用してから保存してください。",
+      };
+    }
+
     if (error.message.includes("fbp_fee_rate")) {
       return {
         ok: false,

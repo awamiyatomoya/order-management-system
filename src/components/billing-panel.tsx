@@ -830,7 +830,7 @@ function WholesalerSettings({
       return;
     }
 
-    void run(() =>
+    return run(() =>
       saveBillingPartner({
         kind: "wholesaler",
         name: option.name,
@@ -853,7 +853,9 @@ function WholesalerSettings({
     <Card>
       <CardHeader>
         <CardTitle className="text-xl">請求書の宛先（問屋）</CardTitle>
-        <CardDescription>freeeの取引先を名前で選びます。選んだ時点で保存されます。</CardDescription>
+        <CardDescription>
+          freeeの取引先を、名前の一部を入力して選びます。選んだ時点で保存されます。
+        </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-2">
         {wholesalers.length > 0 ? (
@@ -866,25 +868,17 @@ function WholesalerSettings({
         ) : null}
         {wholesalers.map((partner) => (
           <div key={partner.id} className={columns}>
-            <select
-              aria-label="freeeの取引先"
-              className={selectClassName}
-              value={partner.freeePartnerId ?? ""}
-              onChange={(event) =>
-                void save(partner, { freeePartnerId: event.target.value ? Number(event.target.value) : null })
+            <PartnerPicker
+              label={`${partner.name} のfreeeの取引先`}
+              options={addable}
+              selectedName={
+                partner.freeePartnerId === null
+                  ? null
+                  : (partnerOptions.find((option) => option.id === partner.freeePartnerId)?.name ?? partner.name)
               }
-            >
-              {partner.freeePartnerId === null ? (
-                <option value="">{partner.name}（取引先を選んでください）</option>
-              ) : null}
-              {partnerOptions
-                .filter((option) => option.id === partner.freeePartnerId || !usedIds.has(option.id))
-                .map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                ))}
-            </select>
+              emptyText={`${partner.name}（取引先が未設定）`}
+              onPick={(option) => void save(partner, { freeePartnerId: option.id })}
+            />
             <select
               aria-label="入金期日"
               className={selectClassName}
@@ -907,28 +901,140 @@ function WholesalerSettings({
             </Button>
           </div>
         ))}
-        <div className="max-w-sm">
-          <select
-            aria-label="宛先を追加"
-            className={selectClassName}
-            value=""
-            disabled={addable.length === 0}
-            onChange={(event) => {
-              if (event.target.value) {
-                add(Number(event.target.value));
-              }
-            }}
-          >
-            <option value="">＋ 宛先を追加（取引先を選ぶ）</option>
-            {addable.map((option) => (
-              <option key={option.id} value={option.id}>
-                {option.name}
-              </option>
-            ))}
-          </select>
+        <div className="max-w-md">
+          <PartnerPicker
+            label="追加する宛先のfreeeの取引先"
+            options={addable}
+            selectedName={null}
+            emptyText=""
+            openLabel="＋ 宛先を追加"
+            onPick={(option) => add(option.id)}
+          />
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+/** 名前の一部で探すときに、全角・半角や大文字・小文字の違いを無視する。 */
+function normalizeForSearch(text: string) {
+  return text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+}
+
+const PARTNER_PICKER_MAX_RESULTS = 8;
+
+/**
+ * freeeの取引先を、名前の一部を入力して選ぶ欄。
+ * 取引先は外注先なども含めて数が多いので、一覧は出さず、入力した文字を含むものだけを出す。
+ * 選んだあとは、名前と「変更」だけを出す。
+ */
+function PartnerPicker({
+  label,
+  options,
+  selectedName,
+  emptyText,
+  openLabel = "取引先を選ぶ",
+  onPick,
+  onClear,
+}: {
+  label: string;
+  options: FreeePartnerOption[];
+  /** いま選ばれている取引先の名前。未設定なら null。 */
+  selectedName: string | null;
+  /** 未設定のときに出す文言。 */
+  emptyText: string;
+  openLabel?: string;
+  onPick: (option: FreeePartnerOption) => void;
+  /** 渡すと、選んだ取引先を外す「外す」が出る。 */
+  onClear?: () => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState("");
+
+  function close() {
+    setIsOpen(false);
+    setQuery("");
+  }
+
+  if (!isOpen) {
+    return (
+      <div className="flex min-w-0 items-center gap-2 text-sm">
+        {selectedName || emptyText ? (
+          <span className={selectedName ? "min-w-0 truncate" : "min-w-0 truncate text-muted-foreground"}>
+            {selectedName ?? emptyText}
+          </span>
+        ) : null}
+        <Button variant="outline" size="sm" onClick={() => setIsOpen(true)}>
+          {selectedName ? "変更" : openLabel}
+        </Button>
+      </div>
+    );
+  }
+
+  const keyword = normalizeForSearch(query);
+  const matches = keyword ? options.filter((option) => normalizeForSearch(option.name).includes(keyword)) : [];
+
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      <div className="flex items-center gap-2">
+        <Input
+          autoFocus
+          aria-label={label}
+          placeholder="取引先の名前の一部を入力（例: 大山）"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              close();
+            }
+          }}
+        />
+        {onClear && selectedName ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              onClear();
+              close();
+            }}
+          >
+            外す
+          </Button>
+        ) : null}
+        <Button variant="ghost" size="sm" onClick={close}>
+          やめる
+        </Button>
+      </div>
+      {keyword ? (
+        matches.length > 0 ? (
+          <ul className="grid gap-1">
+            {matches.slice(0, PARTNER_PICKER_MAX_RESULTS).map((option) => (
+              <li key={option.id}>
+                <button
+                  type="button"
+                  className="w-full rounded-md border border-border px-2.5 py-1.5 text-left text-sm hover:bg-muted"
+                  onClick={() => {
+                    onPick(option);
+                    close();
+                  }}
+                >
+                  {option.name}
+                </button>
+              </li>
+            ))}
+            {matches.length > PARTNER_PICKER_MAX_RESULTS ? (
+              <li className="text-xs text-muted-foreground">
+                ほかに{matches.length - PARTNER_PICKER_MAX_RESULTS}件あります。もう少し長く入力してください。
+              </li>
+            ) : null}
+          </ul>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            「{query}」を含む取引先は、freeeにありません。freeeに取引先を登録してから、この画面を開き直してください。
+          </p>
+        )
+      ) : null}
+    </div>
   );
 }
 
@@ -1007,10 +1113,8 @@ function MakerSettings({
   const partnersById = new Map(settings.partners.map((partner) => [partner.id, partner]));
   const columns = "grid grid-cols-[minmax(0,1.2fr)_minmax(0,1.3fr)_minmax(0,1fr)_auto] items-center gap-2 text-sm";
 
-  function choosePartner(client: BillingClient, value: string) {
-    const option = partnerOptions.find((candidate) => candidate.id === Number(value));
-
-    void run(() =>
+  function choosePartner(client: BillingClient, option: FreeePartnerOption | null) {
+    return run(() =>
       setClientFreeePartner({
         clientId: client.id,
         freeePartnerId: option ? option.id : null,
@@ -1073,19 +1177,18 @@ function MakerSettings({
           return (
             <div key={client.id} className={columns}>
               <span>{client.name}</span>
-              <select
-                aria-label={`${client.name} のfreeeの取引先`}
-                className={selectClassName}
-                value={partner?.freeePartnerId ?? ""}
-                onChange={(event) => choosePartner(client, event.target.value)}
-              >
-                <option value="">{partner && partner.freeePartnerId === null ? `${partner.name}（取引先を選んでください）` : "なし"}</option>
-                {partnerOptions.map((option) => (
-                  <option key={option.id} value={option.id}>
-                    {option.name}
-                  </option>
-                ))}
-              </select>
+              <PartnerPicker
+                label={`${client.name} のfreeeの取引先`}
+                options={partnerOptions}
+                selectedName={
+                  partner && partner.freeePartnerId !== null
+                    ? (partnerOptions.find((option) => option.id === partner.freeePartnerId)?.name ?? partner.name)
+                    : null
+                }
+                emptyText={partner ? `${partner.name}（取引先が未設定）` : "未設定"}
+                onPick={(option) => void choosePartner(client, option)}
+                onClear={partner ? () => void choosePartner(client, null) : undefined}
+              />
               <Input
                 type="month"
                 aria-label={`${client.name} の最低保証金の開始月`}

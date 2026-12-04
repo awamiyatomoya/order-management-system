@@ -151,12 +151,12 @@ export async function readBillingClients(supabase: SupabaseClient): Promise<Bill
     billing_partner_id: string | null;
     minimum_fee_start_month: string | null;
     minimum_fee_end_month: string | null;
+    contract_end_month?: string | null;
   }>("クライアント", (from, to) =>
     supabase
       .from("clients")
-      .select("id, name, billing_partner_id, minimum_fee_start_month, minimum_fee_end_month", {
-        count: "exact",
-      })
+      // 列を名前で指定しない。契約終了月の列がまだ無いDBでも、読み取りが失敗しないようにするため。
+      .select("*", { count: "exact" })
       .order("id")
       .range(from, to),
   );
@@ -167,6 +167,7 @@ export async function readBillingClients(supabase: SupabaseClient): Promise<Bill
     billingPartnerId: row.billing_partner_id,
     minimumFeeStartMonth: row.minimum_fee_start_month,
     minimumFeeEndMonth: row.minimum_fee_end_month,
+    contractEndMonth: row.contract_end_month ?? null,
   }));
 }
 

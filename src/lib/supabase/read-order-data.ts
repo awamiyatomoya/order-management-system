@@ -99,6 +99,7 @@ type ClientRow = {
   id: string;
   name: string;
   fbp_fee_rate?: number | string | null;
+  contract_end_month?: string | null;
 };
 
 type SupplierRow = {
@@ -320,7 +321,8 @@ function getEmptyInitialData(message: string): OrderWorkbenchInitialData {
 }
 
 function readClients(supabase: ReturnType<typeof createServerSupabaseClient>) {
-  return supabase.from("clients").select("id, name, fbp_fee_rate").order("name");
+  // 列を名前で指定しない。契約終了月の列がまだ無いDBでも、読み取りが失敗しないようにするため。
+  return supabase.from("clients").select("*").order("name");
 }
 
 function readSuppliers(supabase: ReturnType<typeof createServerSupabaseClient>) {
@@ -481,6 +483,7 @@ function mapClient(row: ClientRow): Client {
     id: row.id,
     name: row.name,
     fbpFeeRate: row.fbp_fee_rate == null ? 0.08 : Number(row.fbp_fee_rate),
+    contractEndMonth: row.contract_end_month ?? null,
   };
 }
 

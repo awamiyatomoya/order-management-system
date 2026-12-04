@@ -7,8 +7,8 @@ const DEMO_SUPPLIER_A = "demo-supplier-a";
 const DEMO_SUPPLIER_B = "demo-supplier-b";
 
 const demoClients = [
-  { id: DEMO_CLIENT_A, name: "サンプル化粧品株式会社", fbpFeeRate: 0.08 },
-  { id: DEMO_CLIENT_B, name: "デモブランド合同会社", fbpFeeRate: 0.1 },
+  { id: DEMO_CLIENT_A, name: "サンプル化粧品株式会社", fbpFeeRate: 0.08, contractEndMonth: null },
+  { id: DEMO_CLIENT_B, name: "デモブランド合同会社", fbpFeeRate: 0.1, contractEndMonth: null },
 ];
 
 const demoSuppliers = [

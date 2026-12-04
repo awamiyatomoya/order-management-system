@@ -10,6 +10,8 @@ export type Client = {
   id: string;
   name: string;
   fbpFeeRate: number;
+  /** 契約が終わった月（YYYY-MM）。null なら契約中。 */
+  contractEndMonth: string | null;
 };
 
 export type Supplier = {

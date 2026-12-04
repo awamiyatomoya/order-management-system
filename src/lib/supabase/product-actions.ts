@@ -64,11 +64,14 @@ export async function fetchProductMasterProducts({
   search,
   page,
   pageSize,
+  excludeClientIds = [],
 }: {
   clientId: string;
   search: string;
   page: number;
   pageSize: number;
+  /** 一覧に出さないクライアント（契約が終了したクライアント）。 */
+  excludeClientIds?: string[];
 }): Promise<FetchProductsResult> {
   if (!hasSupabaseServerEnv()) {
     return {
@@ -92,6 +95,11 @@ export async function fetchProductMasterProducts({
 
   if (clientId !== "all") {
     query = query.eq("client_id", clientId);
+  }
+
+  const excludedIds = excludeClientIds.filter((id) => /^[0-9a-f-]{36}$/i.test(id));
+  if (excludedIds.length > 0) {
+    query = query.not("client_id", "in", `(${excludedIds.join(",")})`);
   }
 
   const keyword = search.trim();
